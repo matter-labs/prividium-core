@@ -645,6 +645,13 @@
             "when": 1793135003048,
             "tag": "0091_stamp_deployment_identity",
             "breakpoints": true
+        },
+        {
+            "idx": 92,
+            "version": "7",
+            "when": 1793369433019,
+            "tag": "0092_repair_template_permission_organization_scope",
+            "breakpoints": true
         }
     ]
 }

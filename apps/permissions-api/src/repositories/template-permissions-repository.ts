@@ -84,7 +84,9 @@ export const updateTemplatePermissionSchema = z
     })
     .required({ isUmbrella: true, organizationOnly: true, roles: true, argumentRestrictions: true });
 
-export type UpdateTemplatePermission = z.infer<typeof updateTemplatePermissionSchema>;
+export type UpdateTemplatePermission = Omit<z.infer<typeof updateTemplatePermissionSchema>, 'organizationOnly'> & {
+    organizationOnly?: boolean;
+};
 
 const isEmpty = <T>(list: T[] | undefined) => list === undefined || list.length === 0;
 

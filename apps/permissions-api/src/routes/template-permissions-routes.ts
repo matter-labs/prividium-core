@@ -118,10 +118,7 @@ export function templatePermissionsRoutes(server: FastifyServer, { multiOrgEnabl
             }
         },
         async (request, reply) => {
-            const updated = await request.repos.templatePermissions.update(request.params.id, {
-                organizationOnly: false,
-                ...request.body
-            });
+            const updated = await request.repos.templatePermissions.update(request.params.id, request.body);
             return reply.send(updated);
         }
     );
