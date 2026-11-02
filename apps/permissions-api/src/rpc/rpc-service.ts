@@ -28,7 +28,8 @@ import { prividium_tokenSupplyDisclosure } from './methods/handlers/prividium_to
 import { createWatchdogRpcMethodList } from './methods/watchdog-rpc-method-list';
 import type { Authorizer, WalletAuthorizer } from './permissions';
 import type { ServiceAuthorizer } from './permissions/service-authorizer';
-import type { ExternalRpc } from './target-rpc';
+import { publicNodeError } from './public-node-error';
+import { type ExternalRpc, TargetRpcCallError } from './target-rpc';
 
 export const rpcReqSchema = z.object({
     id: rpcRequestIdSchema,
@@ -187,6 +188,12 @@ export class RpcCallHandler<Ctx extends BaseContext> {
                         data: e.data
                     }
                 });
+            }
+
+            const nodeError = e instanceof TargetRpcCallError ? publicNodeError(e) : undefined;
+            if (nodeError) {
+                this.context.logger.debug(e);
+                return errorResponse({ id, error: nodeError });
             }
 
             this.context.logger.error({
