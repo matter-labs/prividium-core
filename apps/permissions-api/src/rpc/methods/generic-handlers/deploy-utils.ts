@@ -3,8 +3,9 @@ import { EIP_7966_TIMEOUT_CODE, INTERNAL_RPC_ERROR } from '#rpc/constants';
 import type { ContractDeploymentContext } from '#rpc/contract-deployment-context';
 import { ForbiddenRpcError, RpcException } from '#rpc/errors';
 import type { JsonRpcResponse } from '#rpc/json-rpc';
-import { forwardAndRecordSubmission } from '#rpc/rpc-observer';
+import { submitAndRecord } from '#rpc/rpc-observer';
 import type { AuthorizedRpcContext, BaseContext } from '#rpc/rpc-service';
+import { hashOnSyncTimeout } from '#rpc/target-rpc';
 import type { TxData } from '#rpc/types';
 import { SUBMISSION_CONFIRMS_INCLUSION } from '#utils/target-chain';
 
@@ -50,13 +51,13 @@ export async function handleContractDeployment(
     };
 
     return deploymentHooks.recordedDeploy<JsonRpcResponse>(data, deployerUserId, async () => {
-        const targetRpcResponse = await forwardAndRecordSubmission(context, id, rawTx);
+        const targetRpcResponse = await submitAndRecord(context, id, rawTx);
 
         if ('error' in targetRpcResponse) {
             if (targetRpcResponse.error.code !== EIP_7966_TIMEOUT_CODE) {
                 throw new Error(targetRpcResponse.error.message);
             }
-            return { result: targetRpcResponse, confirmed: false };
+            return { result: hashOnSyncTimeout(id, targetRpcResponse, rawTx), confirmed: false };
         }
 
         return { result: targetRpcResponse, confirmed: SUBMISSION_CONFIRMS_INCLUSION[context.targetRpc.chainType] };

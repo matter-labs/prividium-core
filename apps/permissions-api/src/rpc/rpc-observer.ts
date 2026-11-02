@@ -2,6 +2,17 @@ import type { Hex } from 'viem';
 import { EIP_7966_TIMEOUT_CODE, SEQUENCER_RATE_LIMIT_ERROR_CODE } from './constants';
 import type { JsonRpcResponse } from './json-rpc';
 import type { BaseContext } from './rpc-service';
+import { hashOnSyncTimeout } from './target-rpc';
+
+type SubmissionContext = Pick<BaseContext, 'targetRpc' | 'rpcObserver'>;
+
+export async function forwardAndRecordSubmission(
+    context: SubmissionContext,
+    id: string | number,
+    rawTx: Hex
+): Promise<JsonRpcResponse> {
+    return hashOnSyncTimeout(id, await submitAndRecord(context, id, rawTx), rawTx);
+}
 
 /**
  * Forwards a raw tx and tells the observer how the sequencer answered. An EIP-7966
@@ -9,8 +20,8 @@ import type { BaseContext } from './rpc-service';
  * rejected — the tx never reached the mempool and the caller was told to retry; any
  * other error is a sequencer rejection.
  */
-export async function forwardAndRecordSubmission(
-    context: Pick<BaseContext, 'targetRpc' | 'rpcObserver'>,
+export async function submitAndRecord(
+    context: SubmissionContext,
     id: string | number,
     rawTx: Hex
 ): Promise<JsonRpcResponse> {

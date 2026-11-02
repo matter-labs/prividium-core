@@ -1,4 +1,5 @@
 import type { RpcObserver } from '@repo/api-kit';
+import { keccak256 } from 'viem';
 import { describe, expect, it, vi } from 'vitest';
 import { EIP_7966_TIMEOUT_CODE, INTERNAL_RPC_ERROR, SEQUENCER_RATE_LIMIT_ERROR_CODE } from './constants';
 import type { JsonRpcResponse } from './json-rpc';
@@ -35,14 +36,25 @@ describe('forwardAndRecordSubmission', () => {
         expect(recordSubmission).toHaveBeenCalledWith(RAW_TX);
     });
 
-    it('treats an EIP-7966 timeout as accepted and records a receipt', async () => {
+    it('treats an EIP-7966 timeout as accepted, records a receipt and returns the tx hash', async () => {
         const { targetRpc, rpcObserver, recordSubmission } = contextWith({
             jsonrpc: '2.0',
             id: 1,
             error: { code: EIP_7966_TIMEOUT_CODE, message: 'timeout' }
         });
-        await forwardAndRecordSubmission({ targetRpc, rpcObserver }, 1, RAW_TX);
+        const response = await forwardAndRecordSubmission({ targetRpc, rpcObserver }, 1, RAW_TX);
         expect(recordSubmission).toHaveBeenCalledWith(RAW_TX);
+        expect(response).toEqual({ jsonrpc: '2.0', id: 1, result: keccak256(RAW_TX) });
+    });
+
+    it('passes a -32003 rejection through to the caller', async () => {
+        const rejection: JsonRpcResponse = {
+            jsonrpc: '2.0',
+            id: 1,
+            error: { code: -32003, message: 'transaction rejected during execution: FilteredByValidator' }
+        };
+        const { targetRpc, rpcObserver } = contextWith(rejection);
+        expect(await forwardAndRecordSubmission({ targetRpc, rpcObserver }, 1, RAW_TX)).toEqual(rejection);
     });
 
     it.each(rejectionCodes)('records a rejection with the upstream error code %i', async (code) => {

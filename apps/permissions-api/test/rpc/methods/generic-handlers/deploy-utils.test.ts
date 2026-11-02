@@ -1,4 +1,5 @@
 import { pino } from 'pino';
+import { keccak256 } from 'viem';
 import { describe, expect, test } from 'vitest';
 import type { CreateContractDeployment } from '#repositories/contract-deployments-repository';
 import type { DeploymentContext, DeployOutcome } from '#rpc/contract-deployment-context';
@@ -66,7 +67,7 @@ describe('handleContractDeployment resolution', () => {
 
         const result = await handleContractDeployment(TX, context, 'req-1', RAW_TX, 'user-1');
 
-        expect(result).toMatchObject({ error: { code: 4 } });
+        expect(result).toEqual({ jsonrpc: '2.0', id: 'req-1', result: keccak256(RAW_TX) });
         expect(deployment.confirmed).toBe(false);
     });
 

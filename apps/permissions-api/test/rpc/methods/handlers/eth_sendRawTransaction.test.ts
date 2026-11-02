@@ -4,8 +4,8 @@
 // gating in between). Asserts:
 //   1. The proxy forwards using `eth_sendRawTransactionSync` upstream.
 //   2. A successful upstream receipt is reshaped to a tx-hash result.
-//   3. Upstream errors are passed through unchanged (drift-deny, timeout).
-import type { Hex } from 'viem';
+//   3. An EIP-7966 timeout returns the tx hash; other upstream errors pass through.
+import { type Hex, keccak256 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { describe, expect, test } from 'vitest';
 import { ForbiddenRpcError } from '#rpc/errors';
@@ -115,7 +115,7 @@ describe('eth_sendRawTransaction sync upstream', () => {
         });
     });
 
-    test('passes through EIP-7966 timeout (code 4) when sync wait exhausts', async () => {
+    test('returns the tx hash when the sync wait times out (EIP-7966 code 4)', async () => {
         const context = fullSequencerContext();
         const handler = RpcCallHandler.forFullAccess(context);
         const target = context.targetRpc as TestExternalRpc;
@@ -134,11 +134,29 @@ describe('eth_sendRawTransaction sync upstream', () => {
             params: [rawTx]
         });
 
-        expect(result).toMatchObject({
+        expect(result).toEqual({ jsonrpc: '2.0', id: 'req-1', result: keccak256(rawTx) });
+    });
+
+    test('passes the EIP-7966 timeout through to a direct eth_sendRawTransactionSync call', async () => {
+        const context = fullSequencerContext();
+        const handler = RpcCallHandler.forFullAccess(context);
+        const target = context.targetRpc as TestExternalRpc;
+        const rawTx = await signRawTx();
+        const timeout = {
+            jsonrpc: '2.0' as const,
+            id: 'req-1',
+            error: { code: 4, message: 'transaction not mined within timeout' }
+        };
+        target.registerDelegate('req-1', timeout);
+
+        const result = await handler.handle({
             jsonrpc: '2.0',
             id: 'req-1',
-            error: { code: 4 }
+            method: 'eth_sendRawTransactionSync',
+            params: [rawTx]
         });
+
+        expect(result).toEqual(timeout);
     });
 });
 

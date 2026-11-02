@@ -1,12 +1,12 @@
 import { nanoid } from 'nanoid';
 import { Agent } from 'undici';
-import { type Address, createPublicClient, type Hex, hexToNumber, http, type PublicClient } from 'viem';
+import { type Address, createPublicClient, type Hex, hexToNumber, http, keccak256, type PublicClient } from 'viem';
 import { type TypeOf, type ZodTypeAny, z } from 'zod/v4';
 import { upstreamRpcDuration } from '#utils/metrics';
 import type { BlockTag } from '#utils/schemas/block-tag';
 import { hexSchema, hexSizedSchema } from '#utils/schemas/hex-schema';
 import { SUBMISSION_CONFIRMS_INCLUSION, type TargetChainType } from '#utils/target-chain';
-import { INTERNAL_RPC_ERROR, METHOD_NOT_FOUND_ERROR_CODE } from './constants';
+import { EIP_7966_TIMEOUT_CODE, INTERNAL_RPC_ERROR, METHOD_NOT_FOUND_ERROR_CODE } from './constants';
 import { WrongArguments } from './errors';
 import { errorResponse, type JsonRpcRequest, type JsonRpcResponse, request, response } from './json-rpc';
 
@@ -172,6 +172,14 @@ export function reshapeSendRawSync(id: JsonRpcRequest['id'], upstream: JsonRpcRe
         });
     }
     return response({ id, result: receipt.data.transactionHash });
+}
+
+// A timed-out sync send leaves the tx in the mempool. An error would make the client resend it.
+export function hashOnSyncTimeout(id: JsonRpcRequest['id'], upstream: JsonRpcResponse, rawTx: Hex): JsonRpcResponse {
+    if ('error' in upstream && upstream.error.code === EIP_7966_TIMEOUT_CODE) {
+        return response({ id, result: keccak256(rawTx) });
+    }
+    return upstream;
 }
 
 /** Single submission branch shared by `TargetRpc` and the test double. */

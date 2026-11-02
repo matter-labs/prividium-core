@@ -1,5 +1,4 @@
 import { z } from 'zod/v4';
-import { EIP_7966_TIMEOUT_CODE } from '#rpc/constants';
 import { ForbiddenRpcError, RpcException, WrongArguments } from '#rpc/errors';
 import type { JsonRpcResponse } from '#rpc/json-rpc';
 import { handleContractDeployment, isDeploy } from '#rpc/methods/generic-handlers/index';
@@ -45,14 +44,10 @@ export const eth_sendRawTransaction: MethodHandler<WalletContext, typeof paramsS
             txResponse = await forwardAndRecordSubmission(context, id, rawTx);
         }
 
-        // Store the tx hash on success and on EIP-7966 timeout. Timeout means
-        // the tx is admitted to the mempool and may still mine. The wallet
-        // RPC's eth_getTransactionReceipt polls the stored hash, so without
-        // this the user would be told to poll but the wallet would keep
-        // returning null.
+        // A success includes an EIP-7966 timeout, whose tx may still mine. The wallet RPC's
+        // eth_getTransactionReceipt polls the stored hash, so without it the wallet keeps returning null.
         const isSuccess = !('error' in txResponse) && typeof txResponse.result === 'string';
-        const isTimeout = 'error' in txResponse && txResponse.error.code === EIP_7966_TIMEOUT_CODE;
-        if (isSuccess || isTimeout) {
+        if (isSuccess) {
             await context.walletAuthorizer.updateTransactionHash(rawTx).catch((err: Error) => {
                 context.logger.error({ err }, 'Failed to update transaction hash');
             });
