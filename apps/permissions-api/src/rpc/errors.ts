@@ -2,6 +2,7 @@ import type { RuleId } from '#services/authorization-service';
 import {
     BAD_RPC_PARAMS_ERROR_CODE,
     FORBIDDEN_ERROR_CODE,
+    INTERNAL_RPC_ERROR,
     INVALID_REQUEST_ERROR_CODE,
     METHOD_NOT_FOUND_ERROR_CODE,
     UNAUTHORIZED_ERROR_CODE
@@ -82,5 +83,11 @@ export class InvalidRpcRequest extends RpcException {
 export class RpcMethodNotFound extends RpcException {
     constructor(msg?: string, reason?: string) {
         super(msg ?? 'Method not found', METHOD_NOT_FOUND_ERROR_CODE, reason);
+    }
+}
+
+export class UpstreamTimeoutError extends RpcException {
+    constructor() {
+        super('Upstream RPC request timed out', INTERNAL_RPC_ERROR, 'upstream_timeout');
     }
 }

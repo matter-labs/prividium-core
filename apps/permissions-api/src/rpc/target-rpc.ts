@@ -7,20 +7,35 @@ import type { BlockTag } from '#utils/schemas/block-tag';
 import { hexSchema, hexSizedSchema } from '#utils/schemas/hex-schema';
 import { SUBMISSION_CONFIRMS_INCLUSION, type TargetChainType } from '#utils/target-chain';
 import { EIP_7966_TIMEOUT_CODE, INTERNAL_RPC_ERROR, METHOD_NOT_FOUND_ERROR_CODE } from './constants';
-import { WrongArguments } from './errors';
+import { UpstreamTimeoutError, WrongArguments } from './errors';
 import { errorResponse, type JsonRpcRequest, type JsonRpcResponse, request, response } from './json-rpc';
 
-/**
- * Connect only, never a request deadline: eth_sendRawTransactionSync waits for inclusion and
- * legitimately takes seconds. Without this, a connect with no ready endpoint behind it hangs
- * for undici's 10s default.
- */
+// Without this, a connect with no ready endpoint behind it hangs for undici's 10s default.
 const CONNECT_TIMEOUT_MS = 2_000;
 
 const upstreamAgent = new Agent({ connect: { timeout: CONNECT_TIMEOUT_MS } });
 
 // The global fetch honours undici's `dispatcher`; @types/node just doesn't model it on RequestInit.
 const withUpstreamAgent = { dispatcher: upstreamAgent } as unknown as RequestInit;
+
+// The node bounds the sync send by its own inclusion timeout; cutting it earlier hides a tx that may still mine.
+const SYNC_SEND_METHOD = 'eth_sendRawTransactionSync';
+
+let requestTimeoutMs: number | undefined;
+
+export function setUpstreamRequestTimeout(timeoutMs: number | undefined): void {
+    requestTimeoutMs = timeoutMs;
+}
+
+function deadlineFor(method: string): AbortSignal | undefined {
+    return requestTimeoutMs === undefined || method === SYNC_SEND_METHOD
+        ? undefined
+        : AbortSignal.timeout(requestTimeoutMs);
+}
+
+function isDeadlineHit(err: unknown): boolean {
+    return err instanceof DOMException && err.name === 'TimeoutError';
+}
 
 const SUCCESS_RESPONSE_SCHEMA = z.object({
     jsonrpc: z.literal('2.0'),
@@ -40,7 +55,7 @@ const ERROR_RESPONSE_SCHEMA = z.object({
 
 const RESPONSE_SCHEMA = z.union([ERROR_RESPONSE_SCHEMA, SUCCESS_RESPONSE_SCHEMA]);
 
-type UpstreamOutcome = 'ok' | 'rpc_error' | 'transport_error';
+type UpstreamOutcome = 'ok' | 'rpc_error' | 'transport_error' | 'timeout';
 
 function upstreamOutcome(body: unknown): UpstreamOutcome {
     return typeof body === 'object' && body !== null && 'error' in body ? 'rpc_error' : 'ok';
@@ -268,7 +283,7 @@ export class TargetRpc implements ExternalRpc {
     ): Promise<JsonRpcResponse> {
         const body = JSON.stringify(request({ id, method, params }));
         const parsed = await this.observeUpstream(metricMethod, async () => {
-            const res = await this.rawDelegate(body);
+            const res = await this.rawDelegate(body, deadlineFor(method));
 
             // you can't just use response.body, which would be much faster
             // because the framework doesn't handle it nicely in case of batch requests
@@ -285,16 +300,21 @@ export class TargetRpc implements ExternalRpc {
             end({ outcome: upstreamOutcome(body) });
             return body;
         } catch (err) {
+            if (isDeadlineHit(err)) {
+                end({ outcome: 'timeout' });
+                throw new UpstreamTimeoutError();
+            }
             end({ outcome: 'transport_error' });
             throw err;
         }
     }
 
-    async rawDelegate(body: string | Uint8Array): ReturnType<typeof fetch> {
+    async rawDelegate(body: string | Uint8Array, signal?: AbortSignal): ReturnType<typeof fetch> {
         return await fetch(this.url, {
             method: 'POST',
             body: body,
             headers: { 'Content-Type': 'application/json' },
+            signal,
             ...withUpstreamAgent
         });
     }
@@ -333,14 +353,17 @@ export class TargetRpc implements ExternalRpc {
                 method: 'POST',
                 body: JSON.stringify(request({ id, method, params })),
                 headers: { 'Content-Type': 'application/json' },
+                signal: deadlineFor(method),
                 ...withUpstreamAgent
             }).catch((err: unknown) => {
+                if (isDeadlineHit(err)) throw err;
                 throw new Error(`error calling target rpc: "${method}"`, {
                     cause: { method, params, rpcReqId: id, err }
                 });
             });
 
-            return response.json().catch(() => {
+            return response.json().catch((err: unknown) => {
+                if (isDeadlineHit(err)) throw err;
                 throw new Error(`error calling target rpc: "${method}". Response was not a valid json.`, {
                     cause: { method, params, rpcReqId: id, errMsg: 'invalid json response' }
                 });

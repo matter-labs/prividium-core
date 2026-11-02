@@ -1,12 +1,37 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { upstreamRpcDuration } from '#utils/metrics';
 import { BAD_RPC_PARAMS_ERROR_CODE, INTERNAL_RPC_ERROR, METHOD_NOT_FOUND_ERROR_CODE } from './constants';
-import { RpcException } from './errors';
+import { RpcException, UpstreamTimeoutError } from './errors';
 import type { JsonRpcResponse } from './json-rpc';
-import { normalizeUpstreamResponse, reshapeSendRawSync, TargetRpc, TargetRpcCallError } from './target-rpc';
+import {
+    normalizeUpstreamResponse,
+    reshapeSendRawSync,
+    setUpstreamRequestTimeout,
+    TargetRpc,
+    TargetRpcCallError
+} from './target-rpc';
 
 const TX_HASH = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
+const DEADLINE_MS = 20;
+const SLOWER_THAN_DEADLINE_MS = 200;
+
+async function slowNode(delayMs: number, reply: unknown): Promise<string> {
+    const server = createServer((_req, res) => {
+        const timer = setTimeout(() => res.end(JSON.stringify(reply)), delayMs);
+        res.on('close', () => clearTimeout(timer));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    setUpstreamRequestTimeout(DEADLINE_MS);
+    onTestFinished(async () => {
+        setUpstreamRequestTimeout(undefined);
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+    });
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
 
 describe('reshapeSendRawSync', () => {
     it('extracts transactionHash from a successful receipt response', () => {
@@ -176,6 +201,17 @@ describe('TargetRpc.submitRawTransaction', () => {
         expect(delegate).toHaveBeenCalledWith(1, 'eth_sendRawTransactionSync', [RAW_TX]);
     });
 
+    it('on zksync-os waits past the request deadline for the node to answer the sync send', async () => {
+        const url = await slowNode(SLOWER_THAN_DEADLINE_MS, {
+            jsonrpc: '2.0',
+            id: 1,
+            result: { transactionHash: TX_HASH }
+        });
+        const rpc = new TargetRpc(url, 'zksync-os');
+
+        await expect(rpc.submitRawTransaction(1, RAW_TX)).resolves.toEqual({ jsonrpc: '2.0', id: 1, result: TX_HASH });
+    });
+
     it('on besu delegates eth_sendRawTransaction', async () => {
         const rpc = new TargetRpc('http://unused', 'besu');
         const delegate = vi.spyOn(rpc, 'delegate').mockResolvedValue({ jsonrpc: '2.0', id: 1, result: TX_HASH });
@@ -272,6 +308,15 @@ describe('TargetRpc.send', () => {
 
         expect(err).toBeInstanceOf(Error);
         expect(err).not.toBeInstanceOf(RpcException);
+    });
+
+    it('throws an upstream timeout when the node answers after the request deadline', async () => {
+        const url = await slowNode(SLOWER_THAN_DEADLINE_MS, { jsonrpc: '2.0', id: 1, result: '0x1' });
+        const rpc = new TargetRpc(url, 'zksync-os');
+
+        await expect(rpc.send(1, 'eth_getTransactionCount', [TX_HASH, 'latest'], z.string())).rejects.toBeInstanceOf(
+            UpstreamTimeoutError
+        );
     });
 
     it('accepts a success envelope without an id', async () => {
@@ -392,6 +437,19 @@ describe('upstream RPC duration metric', () => {
         await rpc.delegate(1, 'eth_sendRawTransaction', ['0xdeadbeef']);
 
         expect(await observations('eth_sendRawTransaction', 'rpc_error')).toBe(before + 1);
+    });
+
+    it('delegate observes timeout and returns -32603 when the node answers after the request deadline', async () => {
+        const url = await slowNode(SLOWER_THAN_DEADLINE_MS, { jsonrpc: '2.0', id: 1, result: '0x1' });
+        const rpc = new TargetRpc(url, 'zksync-os');
+        const before = await observations('eth_getLogs', 'timeout');
+
+        await expect(rpc.delegate(1, 'eth_getLogs', [{}])).rejects.toMatchObject({
+            code: INTERNAL_RPC_ERROR,
+            message: 'Upstream RPC request timed out'
+        });
+
+        expect(await observations('eth_getLogs', 'timeout')).toBe(before + 1);
     });
 
     it('delegate observes transport_error when fetch rejects', async () => {

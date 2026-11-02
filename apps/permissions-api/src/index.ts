@@ -22,6 +22,7 @@ import { loadEnv } from './env';
 import { findAuthorizerConflict } from './feature-host/feature-conflicts';
 import { PermissionCatalog } from './permissions/permission-catalog';
 import type { AuthorizerFactory } from './rpc/permissions/authorizer';
+import { setUpstreamRequestTimeout } from './rpc/target-rpc';
 import { prepareDatabase } from './services/prepare-database';
 import { syncSystemContracts } from './services/system-contracts/sync';
 import { createWalletAssociationGuard } from './services/wallet-association-guard';
@@ -140,6 +141,7 @@ export async function start(features: ServiceFeatures = {}) {
         throw new Error(authorizerConflict);
     }
 
+    setUpstreamRequestTimeout(env.UPSTREAM_RPC_TIMEOUT_MS);
     const deps = buildServerDeps(env);
     // Before migrations, so a bad declaration fails the boot before it touches the database.
     const permissionCatalog = new PermissionCatalog(features.featurePermissions);

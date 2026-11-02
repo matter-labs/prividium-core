@@ -92,6 +92,7 @@ export const loadEnv = () =>
             SENTRY_ENVIRONMENT: z.string().optional(),
             CORS_ORIGIN: commaSeparatedString,
             SEQUENCER_RPC_URL: z.string(),
+            UPSTREAM_RPC_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
             // Checked against the chain modules at boot: the core knows only the EVM variants here.
             TARGET_CHAIN_TYPE: z.string().default('zksync-os'),
             AUTH_METHODS: commaSeparatedString.pipe(z.enum(['oidc', 'crypto_native']).array()),
