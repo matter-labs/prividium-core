@@ -5,6 +5,7 @@ import type { AuditActionType } from '#db/schema';
 import type { ApiKey } from '#repositories/api-keys-repository';
 import { API_KEY_PREFIX, API_KEY_RANDOM_LENGTH, type ApiKeyService } from '#services/api-key-service';
 import type { AuditLogsService } from '#services/audit-logs-service';
+import { m2mApiKeyAuthFailureAudience } from '#services/m2m-audit-service';
 import { UnauthorizedError } from '#utils/error-types';
 import type { PinoLogger } from '#utils/logger';
 import { isPublicIp } from '#utils/public-ip';
@@ -156,7 +157,9 @@ export class ApiKeyAuthValidator {
                 requestPath: request.url,
                 requestMethod: request.method,
                 m2mAppId: details.m2mAppId
-            }
+            },
+            undefined,
+            details.m2mAppId ? await m2mApiKeyAuthFailureAudience(this.repos, details.m2mAppId) : undefined
         );
     }
 

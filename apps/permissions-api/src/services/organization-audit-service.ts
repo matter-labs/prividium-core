@@ -1,11 +1,19 @@
 import { AUDIT_ACTIONS } from '@repo/access-control';
 import type { AuditLogWithAudience } from '#repositories/audit-logs-repository';
 
+const API_KEY_AUTH_FAILURES: string[] = [
+    AUDIT_ACTIONS.M2M_APP_API_KEY_AUTH_FAILURE_INVALID_KEY,
+    AUDIT_ACTIONS.M2M_APP_API_KEY_AUTH_IP_BLOCKED
+];
+
 export function organizationAuditSummary(log: AuditLogWithAudience, organizationId: string) {
     const { affectedOrganizationIds: _audience, ...event } = log;
 
+    const stringKeys = ['resourceType', 'resourceId', 'operation', 'result'];
+    if (API_KEY_AUTH_FAILURES.includes(event.actionType)) stringKeys.push('reason', 'clientIp', 'm2mAppId');
+
     const actionDetails: Record<string, unknown> = {};
-    for (const key of ['resourceType', 'resourceId', 'operation', 'result'] as const) {
+    for (const key of stringKeys) {
         const value = event.actionDetails[key];
         if (typeof value === 'string') actionDetails[key] = value;
     }

@@ -102,6 +102,42 @@ describe('organization audit summary', () => {
             expected: {}
         },
         {
+            name: 'IP-blocked auth failure',
+            actionType: AUDIT_ACTIONS.M2M_APP_API_KEY_AUTH_IP_BLOCKED,
+            actionDetails: {
+                resourceType: 'api-key',
+                reason: 'ip_not_whitelisted',
+                clientIp: '198.51.100.7',
+                keyPrefix: 'prefix',
+                m2mAppId: 'app',
+                requestPath: '/rpc'
+            },
+            expected: {
+                resourceType: 'api-key',
+                reason: 'ip_not_whitelisted',
+                clientIp: '198.51.100.7',
+                m2mAppId: 'app'
+            }
+        },
+        {
+            name: 'invalid-key auth failure',
+            actionType: AUDIT_ACTIONS.M2M_APP_API_KEY_AUTH_FAILURE_INVALID_KEY,
+            actionDetails: { reason: 'invalid_api_key', clientIp: '198.51.100.7' },
+            expected: { reason: 'invalid_api_key', clientIp: '198.51.100.7' }
+        },
+        {
+            name: 'auth failure details on an unrelated action',
+            actionType: AUDIT_ACTIONS.API_KEY_AUTH_FAILURE_INVALID_KEY,
+            actionDetails: { reason: 'not_found_or_inactive', clientIp: '198.51.100.7', m2mAppId: 'app' },
+            expected: {}
+        },
+        {
+            name: 'non-string auth failure details',
+            actionType: AUDIT_ACTIONS.M2M_APP_API_KEY_AUTH_IP_BLOCKED,
+            actionDetails: { reason: 1, clientIp: null, m2mAppId: {} },
+            expected: {}
+        },
+        {
             name: 'null changes',
             actionType: AUDIT_ACTIONS.M2M_APP_ORGANIZATIONS_UPDATE,
             actionDetails: { organizationLinkChanges: null },

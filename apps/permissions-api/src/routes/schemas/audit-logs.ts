@@ -21,6 +21,9 @@ export const OrganizationAuditLogSchema = SelectAuditLogSchema.extend({
         operation: z.string().optional(),
         result: z.string().optional(),
         statusCode: z.number().optional(),
+        reason: z.string().optional(),
+        clientIp: z.string().optional(),
+        m2mAppId: z.string().optional(),
         organizationLinkChange: z.enum(['added', 'removed']).optional()
     }),
     operatorBypass: z.boolean()

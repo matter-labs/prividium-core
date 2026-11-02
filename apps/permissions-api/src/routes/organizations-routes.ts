@@ -876,7 +876,7 @@ export function organizationsRoutes(
                         // Hidden actors disclose event authority, never their current organization.
                         operatorBypass:
                             log.activeOrganizationId !== req.params.id
-                                ? log.activeOrganizationId === null
+                                ? log.activeOrganizationId === null && log.actorType !== 'anonymous'
                                 : log.actorType === 'user' &&
                                   log.activeUserId !== null &&
                                   actorOrg.get(log.activeUserId) === null

@@ -17,6 +17,12 @@ function applicationAuditDetails(app: M2mApplication) {
     };
 }
 
+// A shared zone credential's caller may be any linked organization's integrator, so its failures stay zone-only.
+export async function m2mApiKeyAuthFailureAudience(repos: Repositories, appId: string) {
+    const { ownerOrganizationId } = await repos.m2mApps.getById(appId);
+    return ownerOrganizationId === null ? [] : [ownerOrganizationId];
+}
+
 export async function createAuditedM2mApplication(
     repos: Repositories,
     data: InsertM2mApplication,

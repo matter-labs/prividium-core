@@ -1,9 +1,11 @@
+import { AUDIT_ACTIONS } from '@repo/access-control';
+import { asc } from 'drizzle-orm';
 import Fastify from 'fastify';
 import pino from 'pino';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { beforeEach, describe, expect, vi } from 'vitest';
 import { Repositories } from '#db/index';
-import { apiKeysTable, m2mApplicationsTable, TargetTypes, tenantsTable } from '#db/schema';
+import { apiKeysTable, auditLogsTable, m2mApplicationsTable, TargetTypes, tenantsTable } from '#db/schema';
 import { ApiKeysRepository } from '#repositories/api-keys-repository';
 import { AuditLogsRepository } from '#repositories/audit-logs-repository';
 import { IpWhitelistRepository } from '#repositories/ip-whitelist-repository';
@@ -12,6 +14,7 @@ import { UNAUTHORIZED_ERROR_CODE } from '#rpc/constants';
 import { rpcErrorHandler } from '#rpc/error-handler';
 import { ApiKeyService } from '#services/api-key-service';
 import { AuditLogsService } from '#services/audit-logs-service';
+import { organizationAuditSummary } from '#services/organization-audit-service';
 import { type Fixture, it } from '#test/unit-test-context';
 import { API_KEY_HEADER, ApiKeyAuthValidator } from './api-key-auth';
 
@@ -1178,6 +1181,117 @@ describe('ApiKeyAuthValidator', () => {
                 requestMethod: 'GET',
                 m2mAppId
             });
+        });
+
+        const requestWithKey = async (target: 'tenant' | 'm2m_app', key: string) => {
+            const app = Fastify();
+            app.addHook('preHandler', validator.buildHook(target));
+            app.get('/test', async (_req, reply) => reply.send({ success: true }));
+            return app.inject({ method: 'GET', url: '/test', headers: { [API_KEY_HEADER]: key } });
+        };
+
+        const storedAudiences = async (db: Fixture['db']) =>
+            (await db.select().from(auditLogsTable).orderBy(asc(auditLogsTable.createdAt))).map((log) => ({
+                actionType: log.actionType,
+                reason: (log.actionDetails as Record<string, unknown>).reason,
+                audience: log.affectedOrganizationIds
+            }));
+
+        it('keeps a shared zone credential failure out of every organization', async ({ db }) => {
+            const repos = new Repositories(db);
+            const linked = await repos.organizations.create({ name: 'Linked', defaultRoles: [] });
+            const shared = await repos.m2mApps.create({ name: 'Shared', roles: [], organizationIds: [linked.id] });
+            const generated = apiKeyService.generate();
+            await apiKeysRepo.create({
+                m2mAppId: shared.id,
+                name: 'Shared Key',
+                keyHash: generated.keyHash,
+                keyPrefix: generated.keyPrefix,
+                expiresAt: new Date(Date.now() + 86400000)
+            });
+            await ipWhitelistRepo.create({ m2mAppId: shared.id, ipAddress: '10.0.0.1', description: 'Other' });
+
+            expect((await requestWithKey('m2m_app', generated.fullKey)).statusCode).toBe(401);
+
+            expect(await storedAudiences(db)).toEqual([
+                {
+                    actionType: AUDIT_ACTIONS.M2M_APP_API_KEY_AUTH_IP_BLOCKED,
+                    reason: 'ip_not_whitelisted',
+                    audience: []
+                }
+            ]);
+            const page = { limit: 10, offset: 0 };
+            expect((await auditLogsRepo.findForOrganization(linked.id, {}, page)).items).toHaveLength(0);
+        });
+
+        it('shares an org-owned app failure with its owner only', async ({ db }) => {
+            const repos = new Repositories(db);
+            const owner = await repos.organizations.create({ name: 'Owner', defaultRoles: [] });
+            const peer = await repos.organizations.create({ name: 'Peer', defaultRoles: [] });
+            const owned = await repos.m2mApps.createForOrg(owner.id, { name: 'Owned', roles: [] });
+            const generated = apiKeyService.generate();
+            await apiKeysRepo.create({
+                m2mAppId: owned.id,
+                name: 'Owned Key',
+                keyHash: generated.keyHash,
+                keyPrefix: generated.keyPrefix,
+                expiresAt: new Date(Date.now() + 86400000)
+            });
+            await ipWhitelistRepo.create({ m2mAppId: owned.id, ipAddress: '10.0.0.1', description: 'Other' });
+
+            expect((await requestWithKey('m2m_app', generated.fullKey)).statusCode).toBe(401);
+            expect((await requestWithKey('tenant', generated.fullKey)).statusCode).toBe(401);
+
+            const page = { limit: 10, offset: 0 };
+            const visible = await auditLogsRepo.findForOrganization(
+                owner.id,
+                { actionType: AUDIT_ACTIONS.M2M_APP_API_KEY_AUTH_IP_BLOCKED },
+                page
+            );
+            expect(visible.items.map((log) => organizationAuditSummary(log, owner.id).actionDetails)).toEqual([
+                { resourceType: 'api-key', reason: 'ip_not_whitelisted', clientIp: '127.0.0.1', m2mAppId: owned.id }
+            ]);
+            expect((await auditLogsRepo.findForOrganization(peer.id, {}, page)).items).toHaveLength(0);
+
+            await repos.organizations.delete(owner.id);
+            await ipWhitelistRepo.create({ m2mAppId: owned.id, ipAddress: '127.0.0.1', description: 'Local' });
+            expect((await requestWithKey('m2m_app', generated.fullKey)).statusCode).toBe(401);
+
+            expect(await storedAudiences(db)).toEqual([
+                {
+                    actionType: AUDIT_ACTIONS.M2M_APP_API_KEY_AUTH_IP_BLOCKED,
+                    reason: 'ip_not_whitelisted',
+                    audience: [owner.id]
+                },
+                {
+                    actionType: AUDIT_ACTIONS.M2M_APP_API_KEY_AUTH_FAILURE_INVALID_KEY,
+                    reason: 'invalid_api_key',
+                    audience: [owner.id]
+                },
+                {
+                    actionType: AUDIT_ACTIONS.M2M_APP_API_KEY_AUTH_FAILURE_INVALID_KEY,
+                    reason: 'organization_deleted',
+                    audience: [owner.id]
+                }
+            ]);
+        });
+
+        it('keeps failures that name no app out of organization audiences', async ({ db }) => {
+            await requestWithKey('m2m_app', apiKeyService.generate().fullKey);
+            await requestWithKey('m2m_app', 'malformed');
+
+            expect(await storedAudiences(db)).toEqual([
+                {
+                    actionType: AUDIT_ACTIONS.API_KEY_AUTH_FAILURE_INVALID_KEY,
+                    reason: 'not_found_or_inactive',
+                    audience: null
+                },
+                {
+                    actionType: AUDIT_ACTIONS.API_KEY_AUTH_FAILURE_INVALID_KEY,
+                    reason: 'invalid_format',
+                    audience: null
+                }
+            ]);
         });
     });
 

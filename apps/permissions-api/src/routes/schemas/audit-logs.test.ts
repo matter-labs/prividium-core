@@ -45,4 +45,15 @@ describe('organization audit response boundary', () => {
             })
         ).toEqual({ resourceId: 'app', statusCode: 200, organizationLinkChange: 'added' });
     });
+
+    it('keeps auth failure reason, client IP and app', () => {
+        expect(
+            OrganizationAuditLogSchema.shape.actionDetails.parse({
+                reason: 'ip_not_whitelisted',
+                clientIp: '198.51.100.7',
+                m2mAppId: 'app',
+                keyPrefix: 'prefix'
+            })
+        ).toEqual({ reason: 'ip_not_whitelisted', clientIp: '198.51.100.7', m2mAppId: 'app' });
+    });
 });
