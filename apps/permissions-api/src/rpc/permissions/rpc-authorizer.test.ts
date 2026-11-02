@@ -6,7 +6,7 @@ import type { SystemPermission } from '#permissions/system-permissions';
 import type { M2mApplication } from '#repositories/m2m-applications-repository';
 import type { Role } from '#repositories/roles-repository';
 import type { UserWithRoles } from '#repositories/users-repository';
-import { ForbiddenRpcError, UnauthorizedRpcError } from '#rpc/errors';
+import { AuthenticationRequiredRpcError, ForbiddenRpcError } from '#rpc/errors';
 import type { ExternalRpc } from '#rpc/target-rpc';
 import type { MethodAuthorizer } from '#services/authorization-service';
 import type { EventPermissionVerifier } from '#services/event-permission-verifier';
@@ -251,7 +251,7 @@ describe('RpcAuthorizer.authorizeDeployment', () => {
 
             await expect(
                 authorizerFor(auth, reposWith(undefined)).authorizeDeployment(deployerAddress)
-            ).rejects.toBeInstanceOf(UnauthorizedRpcError);
+            ).rejects.toBeInstanceOf(AuthenticationRequiredRpcError);
         });
     });
 });

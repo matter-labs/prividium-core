@@ -3,10 +3,11 @@ import type { FastifyRequest, HookHandlerDoneFunction } from 'fastify';
 import type { Repositories } from '#db/index';
 import type { AuditActionType } from '#db/schema';
 import type { ApiKey } from '#repositories/api-keys-repository';
-import type { ApiKeyService } from '#services/api-key-service';
+import { API_KEY_PREFIX, API_KEY_RANDOM_LENGTH, type ApiKeyService } from '#services/api-key-service';
 import type { AuditLogsService } from '#services/audit-logs-service';
 import { UnauthorizedError } from '#utils/error-types';
 import type { PinoLogger } from '#utils/logger';
+import { isPublicIp } from '#utils/public-ip';
 import type { SessionType } from '#utils/schemas/auth';
 import { AuthData } from './auth-data';
 
@@ -15,6 +16,22 @@ export const API_KEY_HEADER = 'x-api-key';
 export type ApiKeyTarget = Extract<SessionType, 'm2m_app' | 'tenant'>;
 
 const LAST_USED_UPDATE_INTERVAL_MS = 1000;
+
+const API_KEY_REJECTED = 'API key rejected';
+const EXPECTED_API_KEY_FORMAT = `${API_KEY_PREFIX} followed by ${API_KEY_RANDOM_LENGTH} letters or digits (${API_KEY_PREFIX.length + API_KEY_RANDOM_LENGTH} characters)`;
+
+export type ApiKeyAuthErrorData = {
+    clientIp?: string;
+    keyPrefix?: string;
+};
+
+export class ApiKeyAuthError extends UnauthorizedError {
+    data: ApiKeyAuthErrorData;
+    constructor(message: string, data: ApiKeyAuthErrorData) {
+        super(message);
+        this.data = data;
+    }
+}
 
 export class ApiKeyAuthValidator {
     private logger: PinoLogger;
@@ -66,12 +83,12 @@ export class ApiKeyAuthValidator {
 
     async extractAuthDataForTargets(request: FastifyRequest, allowedTargets: ApiKeyTarget[]): Promise<AuthData> {
         if (allowedTargets.length === 0) {
-            throw new UnauthorizedError('Invalid API key');
+            throw this.rejection(request, 'no_allowed_targets');
         }
 
         const apiKey = await this.extractApiKeyFromHeader(request);
         const apiKeyRecord = await this.findActiveApiKey(request, apiKey);
-        const target = this.getApiKeyTarget(apiKeyRecord);
+        const target = this.getApiKeyTarget(request, apiKeyRecord);
 
         if (!allowedTargets.includes(target)) {
             await this.logAuthFailure(request, this.getTargetConfig(target).validationErrors.invalidKey, {
@@ -79,7 +96,7 @@ export class ApiKeyAuthValidator {
                 keyPrefix: apiKeyRecord.keyPrefix,
                 [this.getTargetConfig(target).column]: apiKeyRecord[this.getTargetConfig(target).column]!
             });
-            throw new UnauthorizedError('Invalid API key');
+            throw this.rejection(request, 'invalid_api_key');
         }
 
         await this.ensureIpAllowed(request, apiKeyRecord, target);
@@ -89,33 +106,25 @@ export class ApiKeyAuthValidator {
     }
 
     private async extractApiKeyFromHeader(request: FastifyRequest): Promise<string> {
-        const apiKey = request.headers[API_KEY_HEADER];
+        const header = request.headers[API_KEY_HEADER];
+        const apiKey = typeof header === 'string' ? header : '';
 
-        if (apiKey === undefined || apiKey === '') {
-            this.logger.debug('Missing X-API-Key header');
-            await this.logAuthFailure(request, AUDIT_ACTIONS.API_KEY_AUTH_FAILURE_INVALID_KEY, {
-                reason: 'missing_header'
-            });
-            throw new UnauthorizedError('Missing API key');
+        if (this.apiKeyService.validateFormat(apiKey)) {
+            return apiKey;
         }
 
-        if (Array.isArray(apiKey)) {
-            this.logger.debug('Multiple X-API-Key headers provided');
-            await this.logAuthFailure(request, AUDIT_ACTIONS.API_KEY_AUTH_FAILURE_INVALID_KEY, {
-                reason: 'multiple_headers'
-            });
-            throw new UnauthorizedError('Invalid API key');
+        await this.logAuthFailure(request, AUDIT_ACTIONS.API_KEY_AUTH_FAILURE_INVALID_KEY, {
+            reason: 'invalid_format'
+        });
+        // Node joins repeated headers into one comma-separated value.
+        if (apiKey.includes(',')) {
+            throw this.rejection(request, 'multiple_headers', 'Multiple X-API-Key headers');
         }
-
-        if (!this.apiKeyService.validateFormat(apiKey)) {
-            this.logger.debug('Invalid API key format');
-            await this.logAuthFailure(request, AUDIT_ACTIONS.API_KEY_AUTH_FAILURE_INVALID_KEY, {
-                reason: 'invalid_format'
-            });
-            throw new UnauthorizedError('Invalid API key');
-        }
-
-        return apiKey;
+        throw this.rejection(
+            request,
+            'invalid_format',
+            `Malformed API key: expected ${EXPECTED_API_KEY_FORMAT}, got ${apiKey.length}`
+        );
     }
 
     private async logAuthFailure(
@@ -156,12 +165,11 @@ export class ApiKeyAuthValidator {
         const apiKeyRecord = await this.repos.apiKeys.findActiveByKeyHash(keyHash);
 
         if (!apiKeyRecord) {
-            this.logger.debug('API key not found or inactive');
             await this.logAuthFailure(request, AUDIT_ACTIONS.API_KEY_AUTH_FAILURE_INVALID_KEY, {
                 reason: 'not_found_or_inactive',
                 keyPrefix: this.apiKeyService.extractPrefix(apiKey)
             });
-            throw new UnauthorizedError('Invalid API key');
+            throw this.rejection(request, 'not_found_or_inactive');
         }
 
         return apiKeyRecord;
@@ -176,27 +184,17 @@ export class ApiKeyAuthValidator {
                 reason: 'invalid_api_key',
                 keyPrefix: apiKeyRecord.keyPrefix
             });
-            throw new UnauthorizedError('Invalid API key');
+            throw this.rejection(request, 'invalid_api_key');
         }
 
         const isIpAllowed = await targetConfig.isIpAllowed(targetId, this.getIp(request));
         if (!isIpAllowed) {
-            this.logger.debug(
-                {
-                    target,
-                    targetId,
-                    clientIp: this.getIp(request),
-                    xForwardedFor: request.headers['x-forwarded-for'],
-                    keyId: apiKeyRecord.id
-                },
-                'IP not in whitelist'
-            );
             await this.logAuthFailure(request, targetConfig.validationErrors.ipBlocked, {
                 reason: 'ip_not_whitelisted',
                 keyPrefix: apiKeyRecord.keyPrefix,
                 [targetConfig.column]: targetId
             });
-            throw new UnauthorizedError('Invalid API key');
+            throw this.rejection(request, 'ip_not_whitelisted');
         }
     }
 
@@ -214,7 +212,32 @@ export class ApiKeyAuthValidator {
         return request.ip;
     }
 
-    private getApiKeyTarget(apiKeyRecord: ApiKey): ApiKeyTarget {
+    private rejection(request: FastifyRequest, reason: string, message = API_KEY_REJECTED): ApiKeyAuthError {
+        const sentKey = request.headers[API_KEY_HEADER];
+        const keyPrefix =
+            typeof sentKey === 'string' && sentKey !== '' ? this.apiKeyService.extractPrefix(sentKey) : undefined;
+        const clientIp = this.getIp(request);
+
+        this.logger.warn(
+            {
+                event: 'api_key.auth_failed',
+                reason,
+                keyPrefix,
+                clientIp,
+                'x-forwarded-for': request.headers['x-forwarded-for'],
+                requestId: request.requestId,
+                traceId: request.traceId
+            },
+            'API key authentication failed'
+        );
+
+        const data: ApiKeyAuthErrorData = {};
+        if (isPublicIp(clientIp)) data.clientIp = clientIp;
+        if (keyPrefix !== undefined) data.keyPrefix = keyPrefix;
+        return new ApiKeyAuthError(message, data);
+    }
+
+    private getApiKeyTarget(request: FastifyRequest, apiKeyRecord: ApiKey): ApiKeyTarget {
         if (apiKeyRecord.m2mAppId) {
             return 'm2m_app';
         }
@@ -223,7 +246,7 @@ export class ApiKeyAuthValidator {
             return 'tenant';
         }
 
-        throw new UnauthorizedError('Invalid API key');
+        throw this.rejection(request, 'invalid_api_key');
     }
 
     private async createAuthData(
@@ -246,16 +269,12 @@ export class ApiKeyAuthValidator {
         if (m2mApp.ownerOrganizationId !== null) {
             const activeOrgId = await this.repos.organizations.findActiveId(m2mApp.ownerOrganizationId);
             if (activeOrgId === undefined) {
-                this.logger.debug(
-                    { m2mAppId: m2mApp.id, ownerOrganizationId: m2mApp.ownerOrganizationId },
-                    'API key of a deleted organization'
-                );
                 await this.logAuthFailure(request, this.getTargetConfig(target).validationErrors.invalidKey, {
                     reason: 'organization_deleted',
                     keyPrefix: apiKeyRecord.keyPrefix,
                     m2mAppId: m2mApp.id
                 });
-                throw new UnauthorizedError('Invalid API key');
+                throw this.rejection(request, 'organization_deleted');
             }
         }
 

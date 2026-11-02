@@ -1,13 +1,15 @@
 import Fastify from 'fastify';
 import pino from 'pino';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
-import { beforeEach, describe, expect } from 'vitest';
+import { beforeEach, describe, expect, vi } from 'vitest';
 import { Repositories } from '#db/index';
 import { apiKeysTable, m2mApplicationsTable, TargetTypes, tenantsTable } from '#db/schema';
 import { ApiKeysRepository } from '#repositories/api-keys-repository';
 import { AuditLogsRepository } from '#repositories/audit-logs-repository';
 import { IpWhitelistRepository } from '#repositories/ip-whitelist-repository';
 import { type Tenant, TenantsRepository } from '#repositories/tenants-repository';
+import { UNAUTHORIZED_ERROR_CODE } from '#rpc/constants';
+import { rpcErrorHandler } from '#rpc/error-handler';
 import { ApiKeyService } from '#services/api-key-service';
 import { AuditLogsService } from '#services/audit-logs-service';
 import { type Fixture, it } from '#test/unit-test-context';
@@ -73,7 +75,9 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Missing API key');
+            expect(response.json().message).toBe(
+                'Malformed API key: expected priv_sk_ followed by 64 letters or digits (72 characters), got 0'
+            );
         });
 
         it('should throw UnauthorizedError when X-API-Key header is empty', async () => {
@@ -92,7 +96,9 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Missing API key');
+            expect(response.json().message).toBe(
+                'Malformed API key: expected priv_sk_ followed by 64 letters or digits (72 characters), got 0'
+            );
         });
 
         it('should throw UnauthorizedError when multiple X-API-Key headers are provided', async () => {
@@ -111,7 +117,7 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe('Multiple X-API-Key headers');
         });
     });
 
@@ -132,7 +138,9 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe(
+                'Malformed API key: expected priv_sk_ followed by 64 letters or digits (72 characters), got 18'
+            );
         });
 
         it('should throw UnauthorizedError when API key has wrong prefix', async () => {
@@ -152,7 +160,9 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe(
+                'Malformed API key: expected priv_sk_ followed by 64 letters or digits (72 characters), got 73'
+            );
         });
 
         it('should throw UnauthorizedError when API key is too short', async () => {
@@ -171,7 +181,9 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe(
+                'Malformed API key: expected priv_sk_ followed by 64 letters or digits (72 characters), got 16'
+            );
         });
     });
 
@@ -195,7 +207,7 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe('API key rejected');
         });
 
         it('should throw UnauthorizedError when API key is revoked', async () => {
@@ -227,7 +239,7 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe('API key rejected');
         });
 
         it('should treat an expired API key as invalid because it is not active', async ({ db }) => {
@@ -261,7 +273,7 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe('API key rejected');
         });
 
         it('should reject a tenant API key on an m2m_app route', async () => {
@@ -295,7 +307,7 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe('API key rejected');
         });
 
         it('should reject an m2m_app API key on a tenant route', async () => {
@@ -329,7 +341,7 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe('API key rejected');
         });
     });
 
@@ -369,7 +381,7 @@ describe('ApiKeyAuthValidator', () => {
 
             // Returns 401 to avoid revealing whether the key is valid when IP is blocked
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe('API key rejected');
         });
 
         it('should reject when whitelist is empty', async () => {
@@ -399,7 +411,7 @@ describe('ApiKeyAuthValidator', () => {
 
             // Empty whitelist means no IPs are allowed - returns 401 to avoid revealing key validity
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe('API key rejected');
         });
 
         it('should not use tenant whitelist entries when authenticating an m2m app', async ({ db }) => {
@@ -442,7 +454,7 @@ describe('ApiKeyAuthValidator', () => {
             });
 
             expect(response.statusCode).toEqual(401);
-            expect(response.json().message).toContain('Invalid API key');
+            expect(response.json().message).toBe('API key rejected');
         });
     });
 
@@ -924,7 +936,7 @@ describe('ApiKeyAuthValidator', () => {
     });
 
     describe('audit logging', () => {
-        it('should create audit log for missing API key', async () => {
+        it('should create an invalid-format audit log for a missing API key', async () => {
             const app = Fastify();
             app.addHook('preHandler', validator.buildHook('tenant'));
             app.get('/test', async (_req, reply) => {
@@ -944,7 +956,7 @@ describe('ApiKeyAuthValidator', () => {
             expect(logs.items.length).toBe(1);
             expect(logs.items[0]!.actionDetails).toMatchObject({
                 resourceType: 'api-key',
-                reason: 'missing_header',
+                reason: 'invalid_format',
                 requestPath: '/test',
                 requestMethod: 'GET'
             });
@@ -1166,6 +1178,159 @@ describe('ApiKeyAuthValidator', () => {
                 requestMethod: 'GET',
                 m2mAppId
             });
+        });
+    });
+
+    describe('JSON-RPC error body and warn log', () => {
+        function rpcApp(rpcValidator: ApiKeyAuthValidator = validator) {
+            const app = Fastify();
+            app.decorateRequest('rpcRequestId', null);
+            app.setErrorHandler(rpcErrorHandler);
+            app.addHook('preHandler', rpcValidator.buildHook('tenant'));
+            app.post('/rpc', async (_req, reply) => reply.send({}));
+            return app;
+        }
+
+        async function createTenantKeyWhitelisting(ipAddress: string) {
+            const generated = apiKeyService.generate();
+            await apiKeysRepo.create({
+                tenantId: tenant.id,
+                name: 'Test Key',
+                keyHash: generated.keyHash,
+                keyPrefix: generated.keyPrefix,
+                expiresAt: new Date(Date.now() + 86400000)
+            });
+            await ipWhitelistRepo.create({ tenantId: tenant.id, ipAddress, description: 'Test IP' });
+            return generated;
+        }
+
+        it('reports the length of a malformed key with the caller IP and key prefix', async () => {
+            const response = await rpcApp().inject({
+                method: 'POST',
+                url: '/rpc',
+                remoteAddress: '8.8.8.8',
+                headers: { [API_KEY_HEADER]: `priv_sk_${'a'.repeat(65)}` }
+            });
+
+            expect(response.statusCode).toEqual(200);
+            expect(response.json()).toEqual({
+                jsonrpc: '2.0',
+                id: null,
+                error: {
+                    code: UNAUTHORIZED_ERROR_CODE,
+                    message:
+                        'Malformed API key: expected priv_sk_ followed by 64 letters or digits (72 characters), got 73',
+                    data: { clientIp: '8.8.8.8', keyPrefix: 'priv_sk_aaaa' }
+                }
+            });
+        });
+
+        it('returns the same message for an unknown key and a key used from a blocked IP', async () => {
+            const generated = await createTenantKeyWhitelisting('10.0.0.1');
+            const app = rpcApp();
+
+            const unknown = await app.inject({
+                method: 'POST',
+                url: '/rpc',
+                remoteAddress: '8.8.8.8',
+                headers: { [API_KEY_HEADER]: `priv_sk_${'b'.repeat(64)}` }
+            });
+            const blocked = await app.inject({
+                method: 'POST',
+                url: '/rpc',
+                remoteAddress: '8.8.8.8',
+                headers: { [API_KEY_HEADER]: generated.fullKey }
+            });
+
+            expect(unknown.json().error).toEqual({
+                code: UNAUTHORIZED_ERROR_CODE,
+                message: 'API key rejected',
+                data: { clientIp: '8.8.8.8', keyPrefix: 'priv_sk_bbbb' }
+            });
+            expect(blocked.json().error).toEqual({
+                code: UNAUTHORIZED_ERROR_CODE,
+                message: 'API key rejected',
+                data: { clientIp: '8.8.8.8', keyPrefix: generated.keyPrefix }
+            });
+        });
+
+        it.each([
+            '10.0.0.5',
+            '127.0.0.1',
+            '100.64.0.1',
+            'fd00::1'
+        ])('omits the non-public client IP %s', async (remoteAddress) => {
+            const response = await rpcApp().inject({
+                method: 'POST',
+                url: '/rpc',
+                remoteAddress,
+                headers: { [API_KEY_HEADER]: `priv_sk_${'b'.repeat(64)}` }
+            });
+
+            expect(response.json().error.data).toEqual({ keyPrefix: 'priv_sk_bbbb' });
+        });
+
+        it('omits the key prefix when no key is sent', async () => {
+            const response = await rpcApp().inject({ method: 'POST', url: '/rpc' });
+
+            expect(response.json().error).toEqual({
+                code: UNAUTHORIZED_ERROR_CODE,
+                message: 'Malformed API key: expected priv_sk_ followed by 64 letters or digits (72 characters), got 0',
+                data: {}
+            });
+        });
+
+        it('reports repeated headers, which arrive joined by commas, and audits them as invalid format', async () => {
+            const response = await rpcApp().inject({
+                method: 'POST',
+                url: '/rpc',
+                headers: { [API_KEY_HEADER]: 'priv_sk_aaaa, priv_sk_bbbb' }
+            });
+
+            expect(response.json().error).toEqual({
+                code: UNAUTHORIZED_ERROR_CODE,
+                message: 'Multiple X-API-Key headers',
+                data: { keyPrefix: 'priv_sk_aaaa' }
+            });
+            const logs = await auditLogsRepo.findPaginated(
+                { actionType: 'api-key.auth-failure.invalid-key' },
+                { limit: 10, offset: 0 }
+            );
+            expect(logs.items.map((log) => log.actionDetails)).toMatchObject([{ reason: 'invalid_format' }]);
+        });
+
+        it('logs one warn line per failure without the full key', async ({ db }) => {
+            const logger = pino({ level: 'silent' });
+            const warn = vi.spyOn(logger, 'warn');
+            const rpcValidator = new ApiKeyAuthValidator({
+                logger,
+                apiKeyService,
+                repos: new Repositories(db),
+                auditLogsService
+            });
+            const generated = await createTenantKeyWhitelisting('10.0.0.1');
+
+            await rpcApp(rpcValidator).inject({
+                method: 'POST',
+                url: '/rpc',
+                remoteAddress: '10.0.0.7',
+                headers: { [API_KEY_HEADER]: generated.fullKey, 'x-forwarded-for': '8.8.8.8' }
+            });
+
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn).toHaveBeenCalledWith(
+                {
+                    event: 'api_key.auth_failed',
+                    reason: 'ip_not_whitelisted',
+                    keyPrefix: generated.keyPrefix,
+                    clientIp: '10.0.0.7',
+                    'x-forwarded-for': '8.8.8.8',
+                    requestId: undefined,
+                    traceId: undefined
+                },
+                expect.any(String)
+            );
+            expect(JSON.stringify(warn.mock.calls)).not.toContain(generated.fullKey);
         });
     });
 });

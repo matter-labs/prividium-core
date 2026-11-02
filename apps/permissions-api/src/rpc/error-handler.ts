@@ -1,5 +1,6 @@
 import * as Sentry from '@sentry/node';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { ApiKeyAuthError } from '#middleware/api-key-auth';
 import { actorLogContext } from '#utils/actor-log-context';
 import { ForbiddenError, RateLimitError, UnauthorizedError } from '#utils/error-types';
 import { redactSensitiveUrl } from '#utils/redact-url';
@@ -61,6 +62,19 @@ export async function rpcErrorHandler(error: Error, request: FastifyRequest, rep
                 error: {
                     code: FORBIDDEN_ERROR_CODE,
                     message: 'Forbidden'
+                }
+            })
+        );
+    }
+
+    if (error instanceof ApiKeyAuthError) {
+        return reply.status(200).send(
+            errorResponse({
+                id: requestId as JsonRpcResponse['id'],
+                error: {
+                    code: UNAUTHORIZED_ERROR_CODE,
+                    message: error.message,
+                    data: error.data
                 }
             })
         );

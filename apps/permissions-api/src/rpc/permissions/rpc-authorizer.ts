@@ -15,7 +15,7 @@ import type { ContractDeployment } from '#repositories/contract-deployments-repo
 import type { Contract } from '#repositories/contracts-repository';
 import type { UserWithRoles } from '#repositories/users-repository';
 import { AddressSet } from '#rpc/address-set';
-import { ForbiddenRpcError, UnauthorizedRpcError } from '#rpc/errors';
+import { AuthenticationRequiredRpcError, ForbiddenRpcError } from '#rpc/errors';
 import type { GetLogsFilter } from '#rpc/methods/handlers/index';
 import type { ExternalRpc } from '#rpc/target-rpc';
 import type { AuthorizationResult, MethodAuthorizer } from '#services/authorization-service';
@@ -135,7 +135,7 @@ export class RpcAuthorizer implements Authorizer {
                     });
                 }
             },
-            new UnauthorizedRpcError(
+            new AuthenticationRequiredRpcError(
                 `Invalid authentication type. Expected user, tenant or m2m_app, found ${this.auth.type}`
             )
         );
@@ -162,7 +162,7 @@ export class RpcAuthorizer implements Authorizer {
                         return this.repos.m2mApps.findAllWalletAddressesForApp(this.auth.currentM2mApp().id);
                     }
                 },
-                new UnauthorizedRpcError(
+                new AuthenticationRequiredRpcError(
                     `Invalid authentication type. Expected user, tenant or m2m_app, found ${this.auth.type}`
                 )
             );
@@ -184,7 +184,7 @@ export class RpcAuthorizer implements Authorizer {
                 tenant: () => undefined,
                 m2m_app: () => undefined
             },
-            new UnauthorizedRpcError(
+            new AuthenticationRequiredRpcError(
                 `Invalid authentication type. Expected user, tenant or m2m_app, found ${this.auth.type}`
             )
         );
@@ -219,7 +219,7 @@ export class RpcAuthorizer implements Authorizer {
                     return [...ownOrgAddresses, ...orgVisibleAddresses];
                 }
             },
-            new UnauthorizedRpcError(
+            new AuthenticationRequiredRpcError(
                 `Invalid authentication type. Expected user, tenant or m2m_app, found ${this.auth.type}`
             )
         );
@@ -270,7 +270,7 @@ export class RpcAuthorizer implements Authorizer {
                 tenant: () => {},
                 m2m_app: () => {}
             },
-            new UnauthorizedRpcError(
+            new AuthenticationRequiredRpcError(
                 `Invalid authentication type. Expected user, tenant or m2m_app, found ${this.auth.type}`
             )
         );
@@ -287,7 +287,7 @@ export class RpcAuthorizer implements Authorizer {
                 service: () => false,
                 anonymous: () => false
             },
-            new UnauthorizedRpcError(`Invalid authentication type: ${this.auth.type}`)
+            new AuthenticationRequiredRpcError(`Invalid authentication type: ${this.auth.type}`)
         );
     }
 
@@ -300,7 +300,7 @@ export class RpcAuthorizer implements Authorizer {
                 service: () => false,
                 anonymous: () => false
             },
-            new UnauthorizedRpcError(`Invalid authentication type: ${this.auth.type}`)
+            new AuthenticationRequiredRpcError(`Invalid authentication type: ${this.auth.type}`)
         );
     }
 
@@ -317,7 +317,7 @@ export class RpcAuthorizer implements Authorizer {
                 service: () => false,
                 anonymous: () => false
             },
-            new UnauthorizedRpcError(`Invalid authentication type: ${this.auth.type}`)
+            new AuthenticationRequiredRpcError(`Invalid authentication type: ${this.auth.type}`)
         );
     }
 
@@ -326,7 +326,7 @@ export class RpcAuthorizer implements Authorizer {
      * @returns `deployerUserId` on allow only; a `ruleId` naming the deciding check on deny
      */
     async authorizeDeployment(from: Address): Promise<DeploymentAuthorization> {
-        return this.auth.dispatch<DeploymentAuthorization, UnauthorizedRpcError>(
+        return this.auth.dispatch<DeploymentAuthorization, AuthenticationRequiredRpcError>(
             {
                 user: async () => {
                     if (!(await this.checkAddressOwnership(from))) {
@@ -360,7 +360,7 @@ export class RpcAuthorizer implements Authorizer {
                 },
                 tenant: () => ({ authorized: false, ruleId: 'deploy.permission_missing' })
             },
-            new UnauthorizedRpcError(`Invalid authentication type: ${this.auth.type}`)
+            new AuthenticationRequiredRpcError(`Invalid authentication type: ${this.auth.type}`)
         );
     }
 
@@ -446,7 +446,7 @@ export class RpcAuthorizer implements Authorizer {
                     );
                 }
             },
-            new UnauthorizedRpcError(
+            new AuthenticationRequiredRpcError(
                 `Invalid authentication type. Expected user, tenant or m2m_app, found ${this.auth.type}`
             )
         );
@@ -580,7 +580,7 @@ export class RpcAuthorizer implements Authorizer {
                     );
                 }
             },
-            new UnauthorizedRpcError(`Invalid auth type: ${this.auth.type}`)
+            new AuthenticationRequiredRpcError(`Invalid auth type: ${this.auth.type}`)
         );
     }
 
@@ -606,7 +606,7 @@ export class RpcAuthorizer implements Authorizer {
                 service: () => false,
                 tenant: () => false
             },
-            new UnauthorizedRpcError(`Invalid auth type: ${this.auth.type}`)
+            new AuthenticationRequiredRpcError(`Invalid auth type: ${this.auth.type}`)
         );
     }
 

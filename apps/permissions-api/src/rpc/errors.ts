@@ -28,8 +28,18 @@ export class RpcException extends Error {
  * Returns error code -32090 (custom Prividium code).
  */
 export class UnauthorizedRpcError extends RpcException {
+    constructor(reason?: string, message = 'Unauthorized') {
+        super(message, UNAUTHORIZED_ERROR_CODE, reason);
+    }
+}
+
+/**
+ * Thrown when a gated method is called with neither an API key nor a session token.
+ * Returns error code -32090 with a message that is the same for every anonymous caller.
+ */
+export class AuthenticationRequiredRpcError extends UnauthorizedRpcError {
     constructor(reason?: string) {
-        super('Unauthorized', UNAUTHORIZED_ERROR_CODE, reason);
+        super(reason, 'Authentication required: send an X-API-Key header or a session token');
     }
 }
 
