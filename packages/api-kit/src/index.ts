@@ -1,7 +1,9 @@
 export type { FeaturePermissionName, SystemPermissionName } from '@repo/access-control';
 export type {
+    ActionCodec,
     AddressCodec,
     Chain,
+    ChainAction,
     ChainAddress,
     ChainCapabilities,
     ChainDefinition,
@@ -10,6 +12,9 @@ export type {
     ChainModuleRef,
     ChainNode,
     ChainType,
+    ContractCodec,
+    ContractInterface,
+    InterfaceFunction,
     SystemContract
 } from './chain/chain';
 export {
@@ -42,13 +47,13 @@ export {
 } from './db/credentials';
 export {
     addressColumn,
+    chainActionColumn,
     chainAddress,
     chainAddressColumn,
     hexBigInt,
     hexBigIntColumn,
     hexBytes,
     hexBytesColumn,
-    methodSelectorColumn,
     uint256,
     uint256Column
 } from './db/custom-types';
@@ -135,7 +140,9 @@ export {
     rpcActorTypeSchema
 } from './rpc-observer';
 export { addressSchema } from './schemas/address';
+export { chainActionSchema, storedChainActionSchema } from './schemas/chain-action';
 export { chainAddressSchema, storedChainAddressSchema } from './schemas/chain-address';
+export { interfaceEntrySchema } from './schemas/contract-interface';
 export { isoDatetimeInputSchema } from './schemas/datetime';
 export {
     type ErrorResponse,

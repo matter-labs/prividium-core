@@ -1,4 +1,5 @@
 import { AUDIT_ACTIONS } from '@repo/access-control';
+import { chainActionSchema } from '@repo/api-kit';
 import * as z from 'zod/v4';
 import type { FastifyServer } from '#build-app';
 import {
@@ -7,7 +8,6 @@ import {
     updateTemplatePermissionSchema
 } from '#repositories/template-permissions-repository';
 import { ErrorResponseSchema, PaginationQuerySchema } from '#utils/schemas/fastify-common';
-import { hexSchema } from '#utils/schemas/hex-schema';
 import { paginatedResult } from '#utils/schemas/pagination';
 
 const withIdSchema = z.object({ id: z.coerce.number() });
@@ -15,7 +15,7 @@ const withIdSchema = z.object({ id: z.coerce.number() });
 const paginationSchema = z.object({
     ...PaginationQuerySchema({ limit: { max: 1000 } }).shape,
     templateId: z.coerce.number().int().optional(),
-    methodSelector: hexSchema.optional(),
+    methodSelector: chainActionSchema.optional(),
     roleId: z.string().optional()
 });
 
@@ -74,10 +74,7 @@ export function templatePermissionsRoutes(server: FastifyServer, { multiOrgEnabl
             }
         },
         async (request, reply) => {
-            const permission = await request.repos.templatePermissions.create({
-                ...request.body,
-                methodSelector: request.body.methodSelector as `0x${string}`
-            });
+            const permission = await request.repos.templatePermissions.create(request.body);
             return reply.status(201).send(permission);
         }
     );

@@ -1,6 +1,13 @@
-import type { ChainAddress } from '@repo/api-kit';
+import {
+    type ChainAction,
+    type ChainAddress,
+    type ContractInterface,
+    chainActionSchema,
+    type InterfaceFunction,
+    selectedChain,
+    storedChainActionSchema
+} from '@repo/api-kit';
 import { and, asc, count, desc, eq, getTableColumns, inArray } from 'drizzle-orm';
-import type { AbiFunction, AbiParameter, Hex } from 'viem';
 import { z } from 'zod/v4';
 import type { TxType } from '#db/index';
 import {
@@ -13,17 +20,17 @@ import {
     methodRuleSchema,
     rolesTable
 } from '#db/schema';
-import { abiFromString, calculateFunctionSelector, findAbiFnBySelector, normalizeFunctionSignature } from '#utils/abi';
 import { EntityAlreadyExistsError, EntityNotFound, InvalidInputError, UnexpectedDbError } from '#utils/error-types';
+import { findRuleFunction } from '#utils/rule-function';
 import { chainAddressSchema, storedChainAddressSchema } from '#utils/schemas/address';
-import { hexSchema } from '#utils/schemas/hex-schema';
 import type { PaginatedResult, PaginationParams } from '#utils/schemas/pagination';
+import { parseStoredInterface } from '#utils/stored-interface';
 import { BaseRepository } from './base-repository';
 
 export const basicContractPermissionSchema = z.object({
     id: z.number().int(),
     contractAddress: storedChainAddressSchema,
-    methodSelector: hexSchema,
+    methodSelector: storedChainActionSchema,
     accessType: methodAccessSchema,
     functionSignature: z.string(),
     ruleType: methodRuleSchema,
@@ -36,7 +43,7 @@ export const basicContractPermissionSchema = z.object({
 const insertPermissionSchema = z.object({
     ...basicContractPermissionSchema.omit({ id: true, createdAt: true, updatedAt: true }).shape,
     contractAddress: chainAddressSchema,
-    methodSelector: hexSchema.optional(),
+    methodSelector: chainActionSchema.optional(),
     isUmbrella: z.boolean().optional()
 });
 
@@ -73,6 +80,7 @@ export type FullContractPermission = z.infer<typeof fullContractPermissionSchema
 export const updateContractPermissionSchema = z.object({
     ...basicContractPermissionSchema.omit({ createdAt: true, updatedAt: true }).shape,
     contractAddress: chainAddressSchema,
+    methodSelector: chainActionSchema,
     ...relationsSchema.shape,
     id: z.number().int().optional(),
     isUmbrella: z.boolean().optional()
@@ -82,10 +90,9 @@ export type UpdateContractPermission = z.infer<typeof updateContractPermissionSc
 
 const isEmpty = <T>(list: T[] | undefined) => list === undefined || list.length === 0;
 
-type AbiResolutionResult = {
-    inputs: readonly AbiParameter[];
-    source: 'contract' | 'template';
-    templateAbiFn?: AbiFunction; // Only present when source is 'template'
+type FunctionResolution = {
+    fn: InterfaceFunction;
+    abiWithFunction?: string;
 };
 
 export class ContractFunctionPermissionsRepository extends BaseRepository {
@@ -122,22 +129,19 @@ export class ContractFunctionPermissionsRepository extends BaseRepository {
         }
     }
 
-    private validate(permission: Insert): Hex {
+    private validate(permission: Insert): { action: ChainAction; signature: string } {
         const { check, msg } = this.validateConditionByRuleType(permission.ruleType);
         if (!check(permission)) {
             throw new InvalidInputError(msg);
         }
-        const recalculated = calculateFunctionSelector(permission.functionSignature);
-        if (
-            permission.methodSelector !== undefined &&
-            permission.methodSelector.toLowerCase() !== recalculated.toLowerCase()
-        ) {
+        const parsed = selectedChain().contracts.parseSignature(permission.functionSignature);
+        if (permission.methodSelector !== undefined && permission.methodSelector !== parsed.action) {
             throw new InvalidInputError(`Mismatch between "selector" and "functionSignature".`);
         }
-        return recalculated;
+        return parsed;
     }
 
-    private async assertsPermissionDoesNotExist(tx: TxType, permission: Insert, selector: Hex): Promise<void> {
+    private async assertsPermissionDoesNotExist(tx: TxType, permission: Insert, selector: ChainAction): Promise<void> {
         const existing = await tx.query.contractFunctionPermissionsTable.findFirst({
             columns: { id: true },
             where: and(
@@ -218,83 +222,44 @@ export class ContractFunctionPermissionsRepository extends BaseRepository {
             .returning();
     }
 
-    /**
-     * Resolves ABI function inputs from contract first, falling back to template.
-     * Pure function - no side effects.
-     */
-    private async resolveAbiInputs(
+    private async resolveFunction(
         tx: TxType,
-        contractAddress: ChainAddress,
-        contractAbiStr: string,
-        templateId: number | null,
-        methodSelector: Hex,
+        contract: { contractAddress: ChainAddress; abi: string; templateId: number | null },
+        action: ChainAction,
         functionSignature: string
-    ): Promise<AbiResolutionResult> {
-        const contractAbi = abiFromString(contractAbiStr);
-
-        // Handle receive function special case
-        if (methodSelector === '0x' && contractAbi.some((elem) => elem.type === 'receive')) {
-            return { inputs: [], source: 'contract' };
-        }
-
-        // Try contract ABI first
-        const contractAbiFn = findAbiFnBySelector(contractAbi, methodSelector);
-        if (contractAbiFn) {
-            return { inputs: contractAbiFn.inputs, source: 'contract' };
-        }
-
-        // No template = function not found
-        if (!templateId) {
+    ): Promise<FunctionResolution> {
+        const contractInterface = parseStoredInterface(contract.abi);
+        const { templateId } = contract;
+        const found = await findRuleFunction(action, [
+            () => contractInterface,
+            () => (templateId === null ? undefined : this.templateInterface(tx, templateId))
+        ]);
+        if (found === undefined) {
             throw new InvalidInputError(
-                `functionSignature="${functionSignature}" not included in abi for contract address=${contractAddress}`
+                templateId === null
+                    ? `functionSignature="${functionSignature}" not included in abi for contract address=${contract.contractAddress}`
+                    : `functionSignature="${functionSignature}" not found in contract or template abi`
             );
         }
+        if (found.from === undefined || found.from === contractInterface) {
+            return { fn: found.fn };
+        }
+        return { fn: found.fn, abiWithFunction: contractInterface.documentWith(found.fn) };
+    }
 
-        // Fetch template
+    private async templateInterface(tx: TxType, templateId: number): Promise<ContractInterface> {
         const templateRow = await tx.query.contractTemplatesTable.findFirst({
             where: (f, { eq }) => eq(f.id, templateId),
             columns: { abi: true }
         });
-
         if (!templateRow) {
             throw new EntityNotFound('Template', { id: templateId });
         }
-
-        // Try template ABI
-        const templateAbi = abiFromString(templateRow.abi);
-        const templateAbiFn = findAbiFnBySelector(templateAbi, methodSelector);
-
-        if (!templateAbiFn) {
-            throw new InvalidInputError(
-                `functionSignature="${functionSignature}" not found in contract or template abi`
-            );
-        }
-
-        return {
-            inputs: templateAbiFn.inputs,
-            source: 'template',
-            templateAbiFn
-        };
-    }
-
-    /**
-     * Updates contract ABI by appending a function from the template.
-     */
-    private async appendFunctionToContractAbi(
-        tx: TxType,
-        contractAddress: ChainAddress,
-        contractAbiStr: string,
-        abiFn: AbiFunction
-    ): Promise<void> {
-        const contractAbi = abiFromString(contractAbiStr);
-        await tx
-            .update(contractsTable)
-            .set({ abi: JSON.stringify([...contractAbi, abiFn]) })
-            .where(eq(contractsTable.contractAddress, contractAddress));
+        return parseStoredInterface(templateRow.abi);
     }
 
     async create(permission: NewContractPermission): Promise<FullContractPermission> {
-        const methodSelector = this.validate(permission);
+        const { action: methodSelector, signature } = this.validate(permission);
         return await this.transaction(async (tx) => {
             const contractRow = await tx.query.contractsTable.findFirst({
                 where: (f, { eq }) => eq(f.contractAddress, permission.contractAddress),
@@ -305,39 +270,26 @@ export class ContractFunctionPermissionsRepository extends BaseRepository {
                 throw new EntityNotFound('Contract', { contractAddress: permission.contractAddress });
             }
 
-            const resolution = await this.resolveAbiInputs(
+            const { fn, abiWithFunction } = await this.resolveFunction(
                 tx,
-                contractRow.contractAddress,
-                contractRow.abi,
-                contractRow.templateId,
+                contractRow,
                 methodSelector,
                 permission.functionSignature
             );
 
-            // If function came from template, add it to the contract ABI
-            if (resolution.source === 'template' && resolution.templateAbiFn) {
-                await this.appendFunctionToContractAbi(
-                    tx,
-                    contractRow.contractAddress,
-                    contractRow.abi,
-                    resolution.templateAbiFn
-                );
+            if (abiWithFunction !== undefined) {
+                await tx
+                    .update(contractsTable)
+                    .set({ abi: abiWithFunction })
+                    .where(eq(contractsTable.contractAddress, contractRow.contractAddress));
             }
 
             await this.assertsPermissionDoesNotExist(tx, permission, methodSelector);
-            this.assertArgRestrictionsAreValid(
-                permission.argumentRestrictions,
-                resolution.inputs,
-                permission.functionSignature
-            );
+            this.assertArgRestrictionsAreValid(permission.argumentRestrictions, fn.arity, permission.functionSignature);
 
             const [inserted] = await tx
                 .insert(contractFunctionPermissionsTable)
-                .values({
-                    ...permission,
-                    functionSignature: normalizeFunctionSignature(permission.functionSignature),
-                    methodSelector
-                })
+                .values({ ...permission, functionSignature: signature, methodSelector })
                 .returning();
 
             if (inserted === undefined) {
@@ -379,7 +331,7 @@ export class ContractFunctionPermissionsRepository extends BaseRepository {
     }
 
     async update(id: number, permission: UpdateContractPermission): Promise<FullContractPermission> {
-        this.validate(permission);
+        const { signature } = this.validate(permission);
         const { id: permissionId, roles, argumentRestrictions, ...fields } = permission;
         if (permissionId !== undefined && permissionId !== id) {
             throw new InvalidInputError('id mismatch');
@@ -388,7 +340,7 @@ export class ContractFunctionPermissionsRepository extends BaseRepository {
         return await this.transaction(async (tx) => {
             const [updated] = await tx
                 .update(contractFunctionPermissionsTable)
-                .set({ ...fields, functionSignature: normalizeFunctionSignature(fields.functionSignature) })
+                .set({ ...fields, functionSignature: signature })
                 .where(
                     and(
                         eq(contractFunctionPermissionsTable.id, id),
@@ -446,7 +398,7 @@ export class ContractFunctionPermissionsRepository extends BaseRepository {
     async findPaginated(
         filterOptions: {
             contractAddress?: ChainAddress;
-            methodSelector?: Hex;
+            methodSelector?: ChainAction;
             roleId?: string;
             organizationId?: string;
         },
@@ -570,16 +522,14 @@ export class ContractFunctionPermissionsRepository extends BaseRepository {
 
     private assertArgRestrictionsAreValid(
         argumentRestrictions: ArgumentRestriction[] | undefined,
-        abiParameters: readonly AbiParameter[],
+        arity: number,
         signature: string
     ) {
         if (argumentRestrictions === undefined) return;
-        const invalidArg = argumentRestrictions.find(
-            (restriction) => restriction.argumentIndex >= abiParameters.length
-        );
+        const invalidArg = argumentRestrictions.find((restriction) => restriction.argumentIndex >= arity);
         if (invalidArg !== undefined) {
             throw new InvalidInputError(
-                `functionSignature="${signature}" cannot be restricted in argument number ${invalidArg.argumentIndex}. It takes only ${abiParameters.length} parameters`
+                `functionSignature="${signature}" cannot be restricted in argument number ${invalidArg.argumentIndex}. It takes only ${arity} parameters`
             );
         }
     }

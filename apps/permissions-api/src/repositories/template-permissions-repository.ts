@@ -1,6 +1,5 @@
-import { Abi as AbiSchema } from 'abitype/zod';
+import { type ChainAction, chainActionSchema, selectedChain, storedChainActionSchema } from '@repo/api-kit';
 import { and, asc, count, desc, eq, getTableColumns, inArray } from 'drizzle-orm';
-import type { Abi, AbiParameter, Hex } from 'viem';
 import { z } from 'zod/v4';
 import type { TxType } from '#db/index';
 import {
@@ -12,22 +11,16 @@ import {
     methodRuleSchema,
     rolesTable
 } from '#db/schema';
-import { calculateFunctionSelector, findAbiFnBySelector, normalizeFunctionSignature } from '#utils/abi';
-import {
-    EntityAlreadyExistsError,
-    EntityNotFound,
-    InvalidEntity,
-    InvalidInputError,
-    UnexpectedDbError
-} from '#utils/error-types';
-import { hexSchema } from '#utils/schemas/hex-schema';
+import { EntityAlreadyExistsError, EntityNotFound, InvalidInputError, UnexpectedDbError } from '#utils/error-types';
+import { findRuleFunction } from '#utils/rule-function';
 import type { PaginatedResult, PaginationParams } from '#utils/schemas/pagination';
+import { parseStoredInterface } from '#utils/stored-interface';
 import { BaseRepository } from './base-repository';
 
 export const basicTemplatePermissionSchema = z.object({
     id: z.number().int(),
     templateId: z.number().int(),
-    methodSelector: hexSchema,
+    methodSelector: storedChainActionSchema,
     accessType: methodAccessSchema,
     functionSignature: z.string(),
     ruleType: methodRuleSchema,
@@ -39,7 +32,7 @@ export const basicTemplatePermissionSchema = z.object({
 
 const insertPermissionSchema = z.object({
     ...basicTemplatePermissionSchema.omit({ id: true, createdAt: true, updatedAt: true }).shape,
-    methodSelector: hexSchema.optional(),
+    methodSelector: chainActionSchema.optional(),
     isUmbrella: z.boolean().optional()
 });
 
@@ -78,6 +71,7 @@ export type FullTemplatePermission = z.infer<typeof fullTemplatePermissionSchema
 export const updateTemplatePermissionSchema = z
     .object({
         ...basicTemplatePermissionSchema.omit({ createdAt: true, updatedAt: true }).shape,
+        methodSelector: chainActionSchema,
         ...relationsSchema.shape,
         id: z.number().int().optional(),
         isUmbrella: z.boolean().optional()
@@ -123,22 +117,19 @@ export class TemplatePermissionsRepository extends BaseRepository {
         }
     }
 
-    private validate(permission: Insert): Hex {
+    private validate(permission: Insert): { action: ChainAction; signature: string } {
         const { check, msg } = this.validateConditionByRuleType(permission.ruleType);
         if (!check(permission)) {
             throw new InvalidInputError(msg);
         }
-        const recalculated = calculateFunctionSelector(permission.functionSignature);
-        if (
-            permission.methodSelector !== undefined &&
-            permission.methodSelector.toLowerCase() !== recalculated.toLowerCase()
-        ) {
+        const parsed = selectedChain().contracts.parseSignature(permission.functionSignature);
+        if (permission.methodSelector !== undefined && permission.methodSelector !== parsed.action) {
             throw new InvalidInputError(`Mismatch between "selector" and "functionSignature".`);
         }
-        return recalculated;
+        return parsed;
     }
 
-    private async assertsPermissionDoesNotExist(tx: TxType, permission: Insert, selector: Hex): Promise<void> {
+    private async assertsPermissionDoesNotExist(tx: TxType, permission: Insert, selector: ChainAction): Promise<void> {
         const existing = await tx.query.contractTemplatePermissionsTable.findFirst({
             columns: { id: true },
             where: and(
@@ -211,47 +202,22 @@ export class TemplatePermissionsRepository extends BaseRepository {
             .returning();
     }
 
-    private parseAbi(abiStr: string): Abi {
-        let json: unknown;
-        try {
-            json = JSON.parse(abiStr);
-        } catch (e) {
-            if (e instanceof SyntaxError) {
-                throw new InvalidEntity('abi should be a valid JSON.');
-            }
-            throw e;
-        }
-
-        const parsed = AbiSchema.safeParse(json);
-        if (!parsed.success) {
-            throw new InvalidEntity('invalid abi structure');
-        }
-        return parsed.data as Abi;
-    }
-
-    private extractAbiInputs(
-        abiStr: string,
-        methodSelector: Hex,
+    private async functionArity(
+        templateAbi: string,
+        action: ChainAction,
         permission: NewTemplatePermission
-    ): readonly AbiParameter[] {
-        const abi = this.parseAbi(abiStr);
-        if (methodSelector === '0x' && abi.some((elem) => elem.type === 'receive')) {
-            return [];
-        }
-
-        const abiFn = findAbiFnBySelector(abi, methodSelector);
-
-        if (abiFn === undefined) {
+    ): Promise<number> {
+        const found = await findRuleFunction(action, [() => parseStoredInterface(templateAbi)]);
+        if (found === undefined) {
             throw new InvalidInputError(
                 `functionSignature="${permission.functionSignature}" not included in abi for template id=${permission.templateId}`
             );
         }
-
-        return abiFn.inputs;
+        return found.fn.arity;
     }
 
     async create(permission: NewTemplatePermission): Promise<FullTemplatePermission> {
-        const methodSelector = this.validate(permission);
+        const { action: methodSelector, signature } = this.validate(permission);
         return await this.transaction(async (tx) => {
             const templateRow = await tx.query.contractTemplatesTable.findFirst({
                 where: (f, { eq }) => eq(f.id, permission.templateId),
@@ -262,17 +228,13 @@ export class TemplatePermissionsRepository extends BaseRepository {
                 throw new EntityNotFound('Template', { id: permission.templateId });
             }
 
-            const abiArgs = this.extractAbiInputs(templateRow.abi, methodSelector, permission);
+            const arity = await this.functionArity(templateRow.abi, methodSelector, permission);
             await this.assertsPermissionDoesNotExist(tx, permission, methodSelector);
-            this.assertArgRestrictionsAreValid(permission.argumentRestrictions, abiArgs, permission.functionSignature);
+            this.assertArgRestrictionsAreValid(permission.argumentRestrictions, arity, permission.functionSignature);
 
             const [inserted] = await tx
                 .insert(contractTemplatePermissionsTable)
-                .values({
-                    ...permission,
-                    functionSignature: normalizeFunctionSignature(permission.functionSignature),
-                    methodSelector
-                })
+                .values({ ...permission, functionSignature: signature, methodSelector })
                 .returning();
 
             if (inserted === undefined) {
@@ -311,7 +273,7 @@ export class TemplatePermissionsRepository extends BaseRepository {
     }
 
     async update(id: number, permission: UpdateTemplatePermission): Promise<FullTemplatePermission> {
-        this.validate(permission);
+        const { signature } = this.validate(permission);
         const { id: permissionId, roles, argumentRestrictions, ...fields } = permission;
         if (permissionId !== undefined && permissionId !== id) {
             throw new InvalidInputError('id mismatch');
@@ -328,13 +290,12 @@ export class TemplatePermissionsRepository extends BaseRepository {
                 throw new EntityNotFound('Template', { id: fields.templateId });
             }
 
-            // Validate argument restrictions against ABI
-            const abiArgs = this.extractAbiInputs(templateRow.abi, fields.methodSelector, permission);
-            this.assertArgRestrictionsAreValid(argumentRestrictions, abiArgs, fields.functionSignature);
+            const arity = await this.functionArity(templateRow.abi, fields.methodSelector, permission);
+            this.assertArgRestrictionsAreValid(argumentRestrictions, arity, fields.functionSignature);
 
             const [updated] = await tx
                 .update(contractTemplatePermissionsTable)
-                .set({ ...fields, functionSignature: normalizeFunctionSignature(fields.functionSignature) })
+                .set({ ...fields, functionSignature: signature })
                 .where(
                     and(
                         eq(contractTemplatePermissionsTable.id, id),
@@ -394,7 +355,7 @@ export class TemplatePermissionsRepository extends BaseRepository {
     }
 
     async findPaginated(
-        filterOptions: { templateId?: number; methodSelector?: Hex; roleId?: string },
+        filterOptions: { templateId?: number; methodSelector?: ChainAction; roleId?: string },
         { limit, offset }: PaginationParams
     ): Promise<PaginatedResult<FullTemplatePermission>> {
         const { templateId, methodSelector, roleId } = filterOptions;
@@ -496,16 +457,14 @@ export class TemplatePermissionsRepository extends BaseRepository {
 
     private assertArgRestrictionsAreValid(
         argumentRestrictions: ArgumentRestriction[] | undefined,
-        abiParameters: readonly AbiParameter[],
+        arity: number,
         signature: string
     ) {
         if (argumentRestrictions === undefined) return;
-        const invalidArg = argumentRestrictions.find(
-            (restriction) => restriction.argumentIndex >= abiParameters.length
-        );
+        const invalidArg = argumentRestrictions.find((restriction) => restriction.argumentIndex >= arity);
         if (invalidArg !== undefined) {
             throw new InvalidInputError(
-                `functionSignature="${signature}" cannot be restricted in argument number ${invalidArg.argumentIndex}. It takes only ${abiParameters.length} parameters`
+                `functionSignature="${signature}" cannot be restricted in argument number ${invalidArg.argumentIndex}. It takes only ${arity} parameters`
             );
         }
     }

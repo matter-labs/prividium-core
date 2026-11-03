@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
+import type { ContractCodec } from '../../chain/chain';
 import { selectChain } from '../../chain/selected-chain';
 import { chainAddress } from '../custom-types';
 
@@ -20,6 +21,7 @@ describe('chainAddressColumn', () => {
                 toBytes: (address) => Buffer.from(upperHex4.parse(address).slice(2), 'hex'),
                 fromBytes: (bytes) => `0X${Buffer.from(bytes).toString('hex').toUpperCase()}`
             },
+            contracts: {} as ContractCodec,
             capabilities: { walletSignIn: false, faucet: false, sequencerCallbacks: false, disclosureMethods: false },
             systemContracts: []
         });

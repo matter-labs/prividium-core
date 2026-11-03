@@ -16,6 +16,46 @@ export interface AddressCodec {
     fromBytes(bytes: Uint8Array): ChainAddress;
 }
 
+// What a rule names on a contract, in the chain's own terms: a function selector on EVM.
+export type ChainAction = string;
+
+export interface ActionCodec {
+    // Parses request input into the canonical form; two canonical actions are equal as strings.
+    readonly schema: z.ZodType<ChainAction, string>;
+    // Matches every canonical action `schema` and `fromBytes` produce.
+    readonly pattern: RegExp;
+    toBytes(action: ChainAction): Uint8Array;
+    fromBytes(bytes: Uint8Array): ChainAction;
+}
+
+export interface InterfaceFunction {
+    readonly arity: number;
+    // Null when the payload is not a call of this function; the caller checks the contract it targets.
+    decodeArguments(payload: unknown): readonly unknown[] | null;
+}
+
+// A parsed interface document, in the chain's own format: an ABI on EVM.
+export interface ContractInterface {
+    function(action: ChainAction): InterfaceFunction | undefined;
+    // `fn` belongs to another interface, such as the template's.
+    documentWith(fn: InterfaceFunction): string;
+    // Callable functions and the other entries a caller may see, never events; `template` fills what this one lacks.
+    visibleEntries(callable: (action: ChainAction) => boolean, template?: ContractInterface): unknown[];
+}
+
+export interface ContractCodec {
+    readonly actions: ActionCodec;
+    // One entry `visibleEntries` returns, as a response documents it.
+    readonly entrySchema: z.ZodType;
+    // Throws an InvalidInputError for a document that is not an interface on this chain.
+    parse(document: string): ContractInterface;
+    // `signature` is the form to store; throws an InvalidInputError for text naming no action.
+    parseSignature(text: string): { action: ChainAction; signature: string };
+    // An action of the chain itself, which every contract has; a function of that name in the contract's or its
+    // template's interface comes first.
+    operation(action: ChainAction): InterfaceFunction | undefined;
+}
+
 /** What the chain supports of the core's optional machinery; boot refuses settings that need more. */
 export type ChainCapabilities = {
     /** Users sign in with wallets of this chain, and wallet lists in the configuration name its addresses. */
@@ -41,6 +81,7 @@ export interface ChainDefinition {
     /** The module's name; a shipped id never changes. */
     readonly id: string;
     readonly addresses: AddressCodec;
+    readonly contracts: ContractCodec;
     readonly capabilities: ChainCapabilities;
     readonly systemContracts: readonly SystemContract[];
 }

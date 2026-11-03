@@ -21,10 +21,10 @@ import { z } from 'zod/v4';
 import { createdAt, publicId, timestampTz, updatedAt } from './common-schema';
 import {
     addressColumn,
+    chainActionColumn,
     chainAddressColumn,
     hexBigIntColumn,
     hexBytesColumn,
-    methodSelectorColumn,
     uint256Column
 } from './custom-types';
 
@@ -276,7 +276,7 @@ export const contractFunctionPermissionsTable = pgTable(
         contractAddress: chainAddressColumn()
             .notNull()
             .references(() => contractsTable.contractAddress, { onUpdate: 'cascade', onDelete: 'cascade' }),
-        methodSelector: methodSelectorColumn().notNull(),
+        methodSelector: chainActionColumn().notNull(),
         accessType: text({ enum: methodAccessTypes }).notNull(),
         functionSignature: text().notNull(),
         ruleType: text({ enum: methodRuleTypes }).notNull(),
@@ -444,7 +444,7 @@ export const contractTemplatePermissionsTable = pgTable(
         templateId: integer()
             .notNull()
             .references(() => contractTemplatesTable.id, { onUpdate: 'cascade', onDelete: 'cascade' }),
-        methodSelector: methodSelectorColumn().notNull(),
+        methodSelector: chainActionColumn().notNull(),
         accessType: text({ enum: methodAccessTypes }).notNull(),
         functionSignature: text().notNull(),
         ruleType: text({ enum: methodRuleTypes }).notNull(),

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod/v4';
-import type { AddressCodec, ChainDefinition } from './chain';
+import type { AddressCodec, ChainDefinition, ContractCodec } from './chain';
 
 const hex4: AddressCodec = {
     schema: z.string().regex(/^0x[0-9a-f]{8}$/),
@@ -13,6 +13,7 @@ const hex4: AddressCodec = {
 const chain = (id: string): ChainDefinition => ({
     id,
     addresses: hex4,
+    contracts: {} as ContractCodec,
     capabilities: { walletSignIn: false, faucet: false, sequencerCallbacks: false, disclosureMethods: false },
     systemContracts: []
 });

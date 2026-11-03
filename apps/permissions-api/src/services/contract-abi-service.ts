@@ -1,11 +1,9 @@
-import type { ChainAddress } from '@repo/api-kit';
-import { Abi as AbiSchema } from 'abitype/zod';
-import { type Abi, type AbiFunction, toFunctionSelector } from 'viem';
-import { z } from 'zod/v4';
+import type { ChainAction, ChainAddress } from '@repo/api-kit';
 import type { Repositories } from '#db/index';
 import type { MethodAccessType } from '#db/schema';
 import type { User } from '#repositories/users-repository';
-import { EntityNotFound, InvalidEntity } from '#utils/error-types';
+import { EntityNotFound } from '#utils/error-types';
+import { parseStoredInterface } from '#utils/stored-interface';
 
 type Permission = {
     ruleType: string;
@@ -16,7 +14,7 @@ type Permission = {
 };
 
 type FunctionData = {
-    selector: `0x${string}`;
+    selector: ChainAction;
     signature: string;
     name: string;
     accessType: MethodAccessType;
@@ -25,7 +23,7 @@ type FunctionData = {
 export type FilteredAbiResult = {
     contractAddress: ChainAddress;
     name: string | null;
-    abi: Record<string, unknown>[];
+    abi: unknown[];
     functions: FunctionData[];
 };
 
@@ -57,12 +55,11 @@ export class ContractAbiService {
         if (this.multiOrgEnabled && contract.organizationId && contract.organizationId !== user.organizationId) {
             throw new EntityNotFound('Contract', { contractAddress });
         }
-        const contractAbi = this.parseAbi(contract.abi);
-
-        const fullAbi =
+        const contractInterface = parseStoredInterface(contract.abi);
+        const templateInterface =
             contract.templateId !== null
-                ? await this.mergeWithTemplateAbi(contractAbi, contract.templateId)
-                : contractAbi;
+                ? parseStoredInterface((await this.repos.templates.getById(contract.templateId)).abi)
+                : undefined;
 
         const permissionMap = await this.buildPermissionMap(contractAddress, contract.templateId);
 
@@ -70,58 +67,12 @@ export class ContractAbiService {
 
         const accessibleFunctionMap = this.determineAccessibleFunctions(permissionMap, roleAccessMap, userRoleIds);
 
-        const accessibleSelectors = new Set(accessibleFunctionMap.keys());
-        const filteredAbi = this.filterAbi(fullAbi, accessibleSelectors);
-
         return {
             contractAddress: contract.contractAddress,
             name: contract.name,
-            abi: filteredAbi as unknown as Record<string, unknown>[],
+            abi: contractInterface.visibleEntries((action) => accessibleFunctionMap.has(action), templateInterface),
             functions: [...accessibleFunctionMap.values()]
         };
-    }
-
-    private parseAbi(abiString: string): Abi {
-        try {
-            const parsed = JSON.parse(abiString);
-            return AbiSchema.parse(parsed) as Abi;
-        } catch (e) {
-            if (e instanceof SyntaxError) {
-                throw new InvalidEntity('Contract ABI is malformed (invalid JSON)');
-            }
-            if (e instanceof z.ZodError) {
-                throw new InvalidEntity('Contract ABI is malformed (invalid structure)');
-            }
-            throw e;
-        }
-    }
-
-    private async mergeWithTemplateAbi(contractAbi: Abi, templateId: number): Promise<Abi> {
-        const template = await this.repos.templates.getById(templateId);
-        const templateAbi = this.parseAbi(template.abi);
-
-        const contractFunctionSelectors = new Set<string>();
-        const contractErrorNames = new Set<string>();
-        for (const item of contractAbi) {
-            if (item.type === 'function') {
-                contractFunctionSelectors.add(toFunctionSelector(item as AbiFunction).toLowerCase());
-            } else if (item.type === 'error') {
-                contractErrorNames.add(item.name);
-            }
-        }
-
-        const templateItems = templateAbi.filter((item) => {
-            if (item.type === 'function') {
-                return !contractFunctionSelectors.has(toFunctionSelector(item as AbiFunction).toLowerCase());
-            }
-            if (item.type === 'error') {
-                return !contractErrorNames.has(item.name);
-            }
-            // constructor, fallback, receive — skip if contract already has one
-            return !contractAbi.some((c) => c.type === item.type);
-        });
-
-        return [...contractAbi, ...templateItems];
     }
 
     private async buildPermissionMap(
@@ -138,7 +89,7 @@ export class ContractAbiService {
         const permissionMap = new Map<string, Permission>();
 
         for (const perm of templatePermissions) {
-            permissionMap.set(perm.methodSelector.toLowerCase(), {
+            permissionMap.set(perm.methodSelector, {
                 ruleType: perm.ruleType,
                 permissionId: perm.id,
                 isContractPermission: false,
@@ -148,7 +99,7 @@ export class ContractAbiService {
         }
 
         for (const perm of contractPermissions) {
-            permissionMap.set(perm.methodSelector.toLowerCase(), {
+            permissionMap.set(perm.methodSelector, {
                 ruleType: perm.ruleType,
                 permissionId: perm.id,
                 isContractPermission: true,
@@ -227,7 +178,7 @@ export class ContractAbiService {
             if (isAccessible) {
                 const funcName = permission.functionSignature.replace(/^function\s+/, '').split('(')[0] || '';
                 result.set(selector, {
-                    selector: selector as `0x${string}`,
+                    selector,
                     signature: permission.functionSignature,
                     name: funcName,
                     accessType: permission.accessType
@@ -236,22 +187,5 @@ export class ContractAbiService {
         }
 
         return result;
-    }
-
-    private filterAbi(fullAbi: Abi, accessibleSelectors: Set<string>): Abi {
-        return fullAbi.filter((item) => {
-            // Filter out events
-            if (item.type === 'event') {
-                return false;
-            }
-            // Filter functions based on user's permissions
-            if (item.type === 'function') {
-                const func = item as AbiFunction;
-                const selector = toFunctionSelector(func);
-                return accessibleSelectors.has(selector.toLowerCase());
-            }
-            // Keep errors
-            return true;
-        });
     }
 }

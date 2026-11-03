@@ -13,6 +13,7 @@ const unusedModule = (id: string, chainTypes: readonly string[] = [id]): ChainMo
 const bareChain: Chain = {
     id: 'bare',
     addresses: evmChainDefinition().addresses,
+    contracts: evmChainDefinition().contracts,
     capabilities: { walletSignIn: false, faucet: false, sequencerCallbacks: false, disclosureMethods: false },
     systemContracts: [],
     contractExists: async () => false,

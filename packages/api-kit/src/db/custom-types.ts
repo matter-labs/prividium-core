@@ -1,15 +1,9 @@
 import { customType } from 'drizzle-orm/pg-core';
 import { type Address, type Hex, numberToHex } from 'viem';
-import { z } from 'zod/v4';
-import type { ChainAddress } from '../chain/chain';
+import type { ChainAction, ChainAddress } from '../chain/chain';
 import { selectedChain } from '../chain/selected-chain';
 import { addressSchema } from '../schemas/address';
 import { hexSchema } from '../schemas/hex-schema';
-
-// Schema for method selectors (4-byte hex strings)
-const methodSelectorSchema = z
-    .string()
-    .regex(/^0x[a-fA-F0-9]{8}$/, 'Method selector must be a 4-byte hex string starting with 0x');
 
 export const addressColumn = customType<{
     data: Address;
@@ -52,33 +46,22 @@ export const chainAddressColumn = customType<{
     driverData: Buffer;
 }>(chainAddress);
 
-export const methodSelectorColumn = customType<{
-    data: `0x${string}`;
-    driverData: Buffer;
-}>({
+export const chainAction = {
     dataType() {
         return 'bytea';
     },
-    toDriver(val) {
-        // '0x' is to reference the special method "receive()".
-        if (val === '0x') {
-            return Buffer.alloc(0);
-        }
-        const parsed = methodSelectorSchema.parse(val);
-        const hex = parsed.slice(2);
-        return Buffer.from(hex, 'hex');
+    toDriver(val: ChainAction): Buffer {
+        return Buffer.from(selectedChain().contracts.actions.toBytes(val));
     },
-    fromDriver(val) {
-        // '0x' is to reference the special method "receive()".
-        if (val.byteLength === 0) {
-            return '0x';
-        }
-        const methodSelector = `0x${val.toString('hex')}`;
-        // Don't validate on read to allow fixing malformed data
-        // Validation happens on write (toDriver)
-        return methodSelector as `0x${string}`;
+    fromDriver(val: Buffer): ChainAction {
+        return selectedChain().contracts.actions.fromBytes(val);
     }
-});
+};
+
+export const chainActionColumn = customType<{
+    data: ChainAction;
+    driverData: Buffer;
+}>(chainAction);
 
 export const hexBytes = {
     dataType() {

@@ -1,13 +1,12 @@
 import { NAME_MAX_LENGTH } from '@repo/access-control';
-import { areChainAddressesEqual, type ChainAddress } from '@repo/api-kit';
-import { Abi } from 'abitype/zod';
+import { areChainAddressesEqual, type ChainAddress, selectedChain } from '@repo/api-kit';
 import { and, count, desc, eq, ilike, inArray, isNotNull, isNull, or, type SQL, sql } from 'drizzle-orm';
 import type { Hex } from 'viem';
 import { z } from 'zod/v4';
 import type { DbOrTx } from '#db/index';
 import { contractsTable, contractTemplatesTable, disclosedAddressesTable, organizationsTable } from '#db/schema';
 import { escapeLike } from '#db/utils';
-import { EntityAlreadyExistsError, EntityNotFound, InvalidInputError, UnexpectedDbError } from '#utils/error-types';
+import { EntityAlreadyExistsError, EntityNotFound, UnexpectedDbError } from '#utils/error-types';
 import { fetchChunked } from '#utils/fetch-chunked';
 import { chainAddressSchema, storedChainAddressSchema } from '#utils/schemas/address';
 import { hexSchema } from '#utils/schemas/hex-schema';
@@ -394,7 +393,7 @@ export class ContractsRepository extends BaseRepository {
 
     async create(data: ContractCreate): Promise<Contract> {
         const parsedData = createContractSchema.parse(data);
-        this.assertStringIsValidAbi(parsedData.abi);
+        selectedChain().contracts.parse(parsedData.abi);
 
         const { disclosedAddresses, templateKey, ...fields } = parsedData;
         return this.transaction(async (tx) => {
@@ -446,7 +445,7 @@ export class ContractsRepository extends BaseRepository {
         }
 
         const parsedData = updateContractSchema.parse(data);
-        this.assertStringIsValidAbi(parsedData.abi);
+        selectedChain().contracts.parse(parsedData.abi);
 
         const { disclosedAddresses, templateKey, ...fields } = parsedData;
 
@@ -523,14 +522,6 @@ export class ContractsRepository extends BaseRepository {
 
         if (!record?.discloseBytecode) return null;
         return { disclosureStartBlock: record.disclosureStartBlock };
-    }
-
-    private assertStringIsValidAbi(abiStr: string) {
-        try {
-            Abi.parse(JSON.parse(abiStr));
-        } catch {
-            throw new InvalidInputError('Invalid ABI format - must be valid JSON encoded abi');
-        }
     }
 
     /** Owning organization per address, for org-scoping decisions. Addresses with no contract row are absent. */

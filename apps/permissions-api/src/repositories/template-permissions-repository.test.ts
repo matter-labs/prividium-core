@@ -1,7 +1,8 @@
 import type { Hex } from 'viem';
 import { beforeEach, describe, expect } from 'vitest';
+import { contractTemplatesTable } from '#db/schema';
 import { type Fixture, it } from '#test/unit-test-context';
-import { EntityAlreadyExistsError, EntityNotFound, InvalidInputError } from '#utils/error-types';
+import { EntityAlreadyExistsError, EntityNotFound, InvalidEntity, InvalidInputError } from '#utils/error-types';
 import { RolesRepository } from './roles-repository';
 import {
     type FullTemplatePermission,
@@ -666,19 +667,20 @@ describe('TemplatePermissionsRepository', () => {
     });
 
     describe('ABI parsing edge cases', () => {
-        it('should throw InvalidEntity for invalid JSON in template ABI', async () => {
-            // Create a template with invalid ABI (we'll bypass validation by inserting directly)
-            // This tests the parseAbi method's error handling
-            const permission: NewTemplatePermission = {
-                templateId,
-                functionSignature: 'function transfer(address,uint256)',
-                accessType: 'read',
-                ruleType: 'public'
-            };
+        it<Fixture>('should throw InvalidEntity for invalid JSON in template ABI', async ({ db }) => {
+            const [broken] = await db
+                .insert(contractTemplatesTable)
+                .values({ templateKey: 'broken', name: 'Broken', description: null, abi: 'not json' })
+                .returning();
 
-            // The template already has valid ABI, so this test ensures the validation works
-            const result = await repository.create(permission);
-            expect(result).toBeDefined();
+            await expect(
+                repository.create({
+                    templateId: broken!.id,
+                    functionSignature: 'function transfer(address,uint256)',
+                    accessType: 'read',
+                    ruleType: 'public'
+                })
+            ).rejects.toThrow(InvalidEntity);
         });
     });
 });

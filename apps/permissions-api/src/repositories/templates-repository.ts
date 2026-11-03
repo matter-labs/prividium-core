@@ -1,8 +1,8 @@
-import { Abi } from 'abitype/zod';
+import { selectedChain } from '@repo/api-kit';
 import { asc, eq, ilike, or, type SQL } from 'drizzle-orm';
 import { contractTemplatesTable } from '#db/schema';
 import { escapeLike } from '#db/utils';
-import { EntityAlreadyExistsError, InvalidInputError } from '#utils/error-types';
+import { EntityAlreadyExistsError } from '#utils/error-types';
 import type { PaginatedResult, PaginationParams } from '#utils/schemas/pagination';
 import { EntityRepository } from './entity-repository';
 
@@ -43,7 +43,7 @@ export class TemplatesRepository extends TemplatesRepositoryBase {
     }
 
     async create(data: InsertTemplate): Promise<Template> {
-        this.assertStringIsValidAbi(data.abi);
+        selectedChain().contracts.parse(data.abi);
 
         const existing = await this.findOne({ filter: eq(contractTemplatesTable.templateKey, data.templateKey) });
         if (existing) {
@@ -54,15 +54,7 @@ export class TemplatesRepository extends TemplatesRepositoryBase {
     }
 
     async updateById(id: number, data: UpdateTemplate): Promise<Template> {
-        this.assertStringIsValidAbi(data.abi);
+        selectedChain().contracts.parse(data.abi);
         return super.updateById(id, data);
-    }
-
-    private assertStringIsValidAbi(abiStr: string) {
-        try {
-            Abi.parse(JSON.parse(abiStr));
-        } catch {
-            throw new InvalidInputError('Invalid ABI format - must be valid JSON encoded abi');
-        }
     }
 }

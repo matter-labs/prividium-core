@@ -9,6 +9,7 @@ import {
 } from './contract-function-permissions-repository';
 import { ContractsRepository } from './contracts-repository';
 import { RolesRepository } from './roles-repository';
+import { TemplatesRepository } from './templates-repository';
 
 describe('ContractPermissionsRepository', () => {
     let repository: ContractFunctionPermissionsRepository;
@@ -290,6 +291,68 @@ describe('ContractPermissionsRepository', () => {
                     ruleType: 'restrictArgument'
                 })
             ).rejects.toThrow(InvalidInputError);
+        });
+    });
+
+    describe('functions of the contract template', () => {
+        const templatedAddress = '0x2234567890123456789012345678901234567890';
+        const [transfer, , balanceOf, receive] = JSON.parse(sampleAbi);
+        const storedAbi = async () => JSON.parse((await contractsRepository.findByAddress(templatedAddress)).abi);
+
+        beforeEach<Fixture>(async ({ db }) => {
+            const template = await new TemplatesRepository(db).create({
+                templateKey: 'token',
+                name: 'Token',
+                description: null,
+                abi: sampleAbi
+            });
+            await contractsRepository.create({
+                contractAddress: templatedAddress,
+                abi: JSON.stringify([transfer]),
+                name: 'Templated token',
+                description: null,
+                discloseErc20TotalSupply: false,
+                discloseBytecode: false,
+                disclosureStartBlock: '0x0',
+                templateId: template.id
+            });
+        });
+
+        it("copies a function only the template declares into the contract's ABI, after its own entries", async () => {
+            await repository.create({
+                contractAddress: templatedAddress,
+                functionSignature: 'function balanceOf(address)',
+                accessType: 'read',
+                ruleType: 'public'
+            });
+
+            expect(await storedAbi()).toEqual([transfer, balanceOf]);
+        });
+
+        it('takes receive() from the template like any other function', async () => {
+            await repository.create({
+                contractAddress: templatedAddress,
+                functionSignature: 'receive() external payable',
+                accessType: 'write',
+                ruleType: 'public'
+            });
+
+            expect(await storedAbi()).toEqual([transfer, receive]);
+        });
+
+        it('refuses a function neither the contract nor its template declares', async () => {
+            await expect(
+                repository.create({
+                    contractAddress: templatedAddress,
+                    functionSignature: 'function nonExistent(uint256)',
+                    accessType: 'read',
+                    ruleType: 'public'
+                })
+            ).rejects.toThrow(
+                new InvalidInputError(
+                    'functionSignature="function nonExistent(uint256)" not found in contract or template abi'
+                )
+            );
         });
     });
 

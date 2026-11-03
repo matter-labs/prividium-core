@@ -9,6 +9,7 @@ import {
     type TargetChainType
 } from '#utils/target-chain';
 import { EVM_ADDRESSES, isEvmAddress } from './addresses';
+import { EVM_CONTRACTS } from './contracts';
 import { ZKSYNC_SYSTEM_CONTRACTS } from './system-contracts';
 
 export const EVM_CHAIN_ID = 'evm';
@@ -17,6 +18,7 @@ export function evmChainDefinition(variant: TargetChainType = 'zksync-os'): Chai
     return {
         id: EVM_CHAIN_ID,
         addresses: EVM_ADDRESSES,
+        contracts: EVM_CONTRACTS,
         capabilities: {
             walletSignIn: true,
             faucet: true,

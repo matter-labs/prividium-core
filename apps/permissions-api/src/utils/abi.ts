@@ -58,17 +58,6 @@ export function abiFromString(abiStr: string): Abi {
     return parsed.data as Abi;
 }
 
-/**
- * Resolves the ABI function item for `selector`, preferring the contract ABI and
- * falling back to the contract's template ABI. Shared by the single-frame path
- * ({@link AuthorizationService.abiFor}) and the batched judge path: the template
- * ABI is supplied lazily via `templateAbiFallback`, so the single-frame caller
- * fetches it from the DB only on a contract-ABI miss while the batched caller
- * returns it from a prefetched map.
- *
- * Throws `EntityNotFound` when no contract ABI exists and a plain `Error` when
- * the selector is in neither ABI, matching the previous inline behavior.
- */
 export async function resolveAbiItem(
     contractAbiStr: string | undefined,
     templateAbiFallback: () => string | undefined | Promise<string | undefined>,

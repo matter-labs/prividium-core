@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { type Abi, type Address, encodeFunctionData, getAddress, parseAbi, toFunctionSelector } from 'viem';
 import { beforeEach, describe, expect } from 'vitest';
+import { EVM_CONTRACTS } from '#chains/evm/contracts';
 import { Repositories } from '#db/index';
 import { contractFunctionPermissionsTable, contractsTable } from '#db/schema';
 import type { SystemPermission } from '#permissions/system-permissions';
@@ -26,6 +27,10 @@ const transferAbi: Abi = [
         stateMutability: 'nonpayable'
     }
 ];
+
+const transfer = EVM_CONTRACTS.parse(JSON.stringify(transferAbi)).function(
+    toFunctionSelector('transfer(address,uint256)')
+)!;
 
 const contractAddress = '0x1234567890123456789012345678901234567890' as Address;
 const activeWallet = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as Address;
@@ -116,7 +121,7 @@ describe('AuthorizationService', () => {
                 args: [activeWallet, 1n]
             });
 
-            const result = await authService.restrictArgument(permissionId, activeWallet, true, calldata, transferAbi);
+            const result = await authService.restrictArgument(permissionId, activeWallet, true, calldata, transfer);
             expect(result).toBe('allowed');
         });
 
@@ -127,7 +132,7 @@ describe('AuthorizationService', () => {
                 args: [movedWallet, 1n]
             });
 
-            const result = await authService.restrictArgument(permissionId, activeWallet, true, calldata, transferAbi);
+            const result = await authService.restrictArgument(permissionId, activeWallet, true, calldata, transfer);
             expect(result).toBe('denied');
         });
 
@@ -144,7 +149,7 @@ describe('AuthorizationService', () => {
                 checksummedActing,
                 true,
                 calldata,
-                transferAbi
+                transfer
             );
             expect(result).toBe('allowed');
         });
@@ -157,7 +162,7 @@ describe('AuthorizationService', () => {
             });
             const truncated = calldata.slice(0, 50) as `0x${string}`;
 
-            const result = await authService.restrictArgument(permissionId, activeWallet, true, truncated, transferAbi);
+            const result = await authService.restrictArgument(permissionId, activeWallet, true, truncated, transfer);
             expect(result).toBe('decode_failed');
         });
     });
@@ -246,6 +251,25 @@ describe('AuthorizationService', () => {
                 user,
                 contractAddress,
                 calldata,
+                accessTypeCheck: 'write'
+            });
+            expect(result).toEqual({ authorized: true, ruleId: 'rule.restrict_argument.allow' });
+        });
+
+        it('returns rule.restrict_argument.allow for calldata written in upper case', async () => {
+            await permissionsRepo.create({
+                contractAddress,
+                functionSignature: 'function transfer(address,uint256)',
+                accessType: 'write',
+                ruleType: 'restrictArgument',
+                argumentRestrictions: [{ argumentIndex: 0 }]
+            });
+
+            const result = await authService.checkMethodAuthorizationForUser({
+                fromAddress: activeWallet,
+                user: fakeUser([activeWallet]),
+                contractAddress,
+                calldata: `0x${calldata.slice(2).toUpperCase()}`,
                 accessTypeCheck: 'write'
             });
             expect(result).toEqual({ authorized: true, ruleId: 'rule.restrict_argument.allow' });

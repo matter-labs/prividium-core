@@ -1,7 +1,12 @@
-import type { ChainAddress, OverlayRuleId } from '@repo/api-kit';
-import { decodeArgumentsWithinBudget } from '@repo/api-kit/argument-decoding';
+import {
+    type ChainAction,
+    type ChainAddress,
+    type InterfaceFunction,
+    type OverlayRuleId,
+    selectedChain
+} from '@repo/api-kit';
 import { and, eq, inArray } from 'drizzle-orm';
-import { type Abi, type Address, type Hex, isAddress, isAddressEqual, size, toFunctionSelector } from 'viem';
+import { type Address, type Hex, size, toFunctionSelector } from 'viem';
 import { z } from 'zod/v4';
 import type { Repositories } from '#db/index';
 import {
@@ -22,7 +27,6 @@ import {
     WATCHDOG_NOT_GRANTED
 } from '#permissions/watchdog-grant';
 import type { User, UserWithRoles } from '#repositories/users-repository';
-import { findAbiFnBySelector, resolveAbiItem } from '#utils/abi';
 import { EntityNotFound } from '#utils/error-types';
 import { extractSelector } from '#utils/extract-selector';
 import { fetchChunked } from '#utils/fetch-chunked';
@@ -30,6 +34,7 @@ import { areHexEqual } from '#utils/hex';
 import { belongsToDeletedOrganization } from '#utils/organization-membership';
 import { fetchArgMap, fetchRoleSet } from '#utils/permission-reads';
 import { isReservedContractAddress } from '#utils/reserved-contract-address';
+import { findRuleFunction } from '#utils/rule-function';
 import type { MethodSelector } from '#utils/schemas/hex-schema';
 import { userHasWallet } from '#utils/user-wallets';
 import { isWatchdog } from '#utils/watchdog';
@@ -229,36 +234,46 @@ const templatePermissionKey = (templateId: number, selector: string) => `${templ
 /** Outcome of an argument-restriction check. `decode_failed` maps to its own rule id. */
 type ArgumentCheckOutcome = 'allowed' | 'denied' | 'decode_failed';
 
-/**
- * Argument-restriction check shared by the direct and batched paths: every
- * restricted argument must equal the acting wallet address (the tx signer /
- * `from`), not merely any wallet the user owns. Calldata that cannot be decoded
- * against the ABI returns `decode_failed`, so the caller denies with a distinct
- * rule id instead of throwing.
- */
+// Every restricted argument must be the acting address, not any wallet of the user.
+// An undecodable payload is `decode_failed`, denied under its own rule id.
 function checkArgumentRestrictions(
     restrictions: { argumentIndex: number }[],
-    actingAddress: Address,
-    calldata: Hex,
-    abi: Abi
+    actingAddress: ChainAddress,
+    payload: unknown,
+    fn: InterfaceFunction
 ): ArgumentCheckOutcome {
-    let args: readonly unknown[] | null;
-    try {
-        const fn = findAbiFnBySelector(abi, extractSelector(calldata));
-        if (!fn) return 'decode_failed';
-        args = decodeArgumentsWithinBudget(fn.inputs, calldata);
-    } catch {
-        return 'decode_failed';
-    }
-
+    const args = fn.decodeArguments(payload);
     if (args === null) return 'decode_failed';
 
+    const { addresses } = selectedChain();
     const allMatch = restrictions.every(({ argumentIndex }) => {
-        const value = args[argumentIndex];
-        // Format-only guard (no EIP-55 requirement, matching on-chain 20-byte equality); non-addresses deny.
-        return typeof value === 'string' && isAddress(value, { strict: false }) && isAddressEqual(actingAddress, value);
+        const value = addresses.schema.safeParse(args[argumentIndex]);
+        return value.success && addresses.equals(actingAddress, value.data);
     });
     return allMatch ? 'allowed' : 'denied';
+}
+
+type InterfaceSource = () => string | undefined | Promise<string | undefined>;
+
+// A rule is read with the interface it was written against first: a template rule with its template's.
+async function resolveFunction(
+    abis: { contract: InterfaceSource; template: InterfaceSource },
+    isContractPermission: boolean,
+    action: ChainAction
+): Promise<InterfaceFunction> {
+    const { contracts } = selectedChain();
+    const sources = isContractPermission ? [abis.contract, abis.template] : [abis.template, abis.contract];
+    const found = await findRuleFunction(
+        action,
+        sources.map((source) => async () => {
+            const abi = await source();
+            return abi === undefined ? undefined : contracts.parse(abi);
+        })
+    );
+    if (found === undefined) {
+        throw new Error('unknown method');
+    }
+    return found.fn;
 }
 
 export class AuthorizationService implements MethodAuthorizer, SequencerAuthorizer<UserWithRoles> {
@@ -416,8 +431,8 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
             roleOk: (perm, isContractPermission) => this.checkRoleAuthorization(user, perm.id, isContractPermission),
             argsOk: async (perm, isContractPermission) => {
                 if (!fromAddress) return 'denied';
-                const abi = await this.abiFor(contractAddress, selector);
-                return this.restrictArgument(perm.id, fromAddress, isContractPermission, calldata, abi);
+                const fn = await this.functionFor(contractAddress, selector, isContractPermission);
+                return this.restrictArgument(perm.id, fromAddress, isContractPermission, calldata, fn);
             }
         });
     }
@@ -720,15 +735,18 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
                         argsOk: async (perm, isContractPermission) => {
                             const restrictions =
                                 (isContractPermission ? rules.contractArgMap : rules.templateArgMap).get(perm.id) ?? [];
-                            const abi = await resolveAbiItem(
-                                contract?.abi,
-                                () =>
-                                    contract?.templateId != null
-                                        ? ctx.templateAbiById.get(contract.templateId)
-                                        : undefined,
+                            const fn = await resolveFunction(
+                                {
+                                    contract: () => contract?.abi,
+                                    template: () =>
+                                        contract?.templateId != null
+                                            ? ctx.templateAbiById.get(contract.templateId)
+                                            : undefined
+                                },
+                                isContractPermission,
                                 selector
                             );
-                            return checkArgumentRestrictions(restrictions, fromAddress, it.calldata, abi);
+                            return checkArgumentRestrictions(restrictions, fromAddress, it.calldata, fn);
                         }
                     });
                     return { kind: 'result', result };
@@ -913,10 +931,10 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
 
     async restrictArgument(
         permissionId: number,
-        actingAddress: Address,
+        actingAddress: ChainAddress,
         isContractPermission: boolean,
-        calldata: Hex,
-        abi: Abi
+        payload: unknown,
+        fn: InterfaceFunction
     ): Promise<ArgumentCheckOutcome> {
         const restrictions = isContractPermission
             ? await this.repos.db.query.argumentRestrictionsTable.findMany({
@@ -928,10 +946,14 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
                   columns: { argumentIndex: true }
               });
 
-        return checkArgumentRestrictions(restrictions, actingAddress, calldata, abi);
+        return checkArgumentRestrictions(restrictions, actingAddress, payload, fn);
     }
 
-    private async abiFor(contractAddress: Address, selector: MethodSelector): Promise<Abi> {
+    private async functionFor(
+        contractAddress: Address,
+        action: ChainAction,
+        isContractPermission: boolean
+    ): Promise<InterfaceFunction> {
         const contract = await this.repos.db.query.contractsTable.findFirst({
             where: (f, { eq }) => eq(f.contractAddress, contractAddress),
             columns: { abi: true, templateId: true }
@@ -941,20 +963,21 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
             throw new EntityNotFound('Contract', { address: contractAddress });
         }
 
-        // Fetch the template ABI lazily, only when the selector isn't in the
-        // contract ABI itself.
-        return resolveAbiItem(
-            contract.abi,
-            async () => {
-                const { templateId } = contract;
-                if (templateId === null) return undefined;
-                const template = await this.repos.db.query.contractTemplatesTable.findFirst({
-                    where: (f, { eq }) => eq(f.id, templateId),
-                    columns: { abi: true }
-                });
-                return template?.abi;
+        return resolveFunction(
+            {
+                contract: () => contract.abi,
+                template: async () => {
+                    const { templateId } = contract;
+                    if (templateId === null) return undefined;
+                    const template = await this.repos.db.query.contractTemplatesTable.findFirst({
+                        where: (f, { eq }) => eq(f.id, templateId),
+                        columns: { abi: true }
+                    });
+                    return template?.abi;
+                }
             },
-            selector
+            isContractPermission,
+            action
         );
     }
 }
