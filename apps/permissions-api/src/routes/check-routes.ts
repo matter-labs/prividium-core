@@ -1,6 +1,6 @@
 import type { FastifyServer } from '#build-app';
+import { type EventPermissionVerifier, RULES_FINGERPRINT } from '#chains/evm/rpc/event-permission-verifier';
 import { TargetTypes } from '#db/schema';
-import { type EventPermissionVerifier, RULES_FINGERPRINT } from '#services/event-permission-verifier';
 import { ForbiddenError } from '#utils/error-types';
 import { ErrorResponseSchema } from '#utils/schemas/fastify-common';
 import { EventPermissionRulesResponseSchema } from './schemas/check';

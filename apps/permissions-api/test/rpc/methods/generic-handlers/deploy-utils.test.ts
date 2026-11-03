@@ -1,11 +1,11 @@
 import { pino } from 'pino';
 import { keccak256 } from 'viem';
 import { describe, expect, test } from 'vitest';
+import type { BaseContext } from '#chains/evm/rpc/contexts';
+import type { DeploymentContext, DeployOutcome } from '#chains/evm/rpc/contract-deployment-context';
+import { handleContractDeployment } from '#chains/evm/rpc/methods/generic-handlers/deploy-utils';
+import type { TxData } from '#chains/evm/rpc/types';
 import type { CreateContractDeployment } from '#repositories/contract-deployments-repository';
-import type { DeploymentContext, DeployOutcome } from '#rpc/contract-deployment-context';
-import { handleContractDeployment } from '#rpc/methods/generic-handlers/deploy-utils';
-import type { BaseContext } from '#rpc/rpc-service';
-import type { TxData } from '#rpc/types';
 import { TestExternalRpc } from '#test/rpc/test-external-rpc';
 
 const DEPLOYER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266';

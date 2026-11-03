@@ -8,6 +8,12 @@ import {
 import { and, eq, inArray } from 'drizzle-orm';
 import { type Address, type Hex, size, toFunctionSelector } from 'viem';
 import { z } from 'zod/v4';
+import {
+    decideWatchdogCall,
+    decideWatchdogFrame,
+    decideWatchdogTransfer,
+    WATCHDOG_NOT_GRANTED
+} from '#chains/evm/watchdog-grant';
 import type { Repositories } from '#db/index';
 import {
     argumentRestrictionsTable,
@@ -20,12 +26,6 @@ import {
     contractTemplatesTable,
     type MethodAccessType
 } from '#db/schema';
-import {
-    decideWatchdogCall,
-    decideWatchdogFrame,
-    decideWatchdogTransfer,
-    WATCHDOG_NOT_GRANTED
-} from '#permissions/watchdog-grant';
 import type { User, UserWithRoles } from '#repositories/users-repository';
 import { EntityNotFound } from '#utils/error-types';
 import { extractSelector } from '#utils/extract-selector';

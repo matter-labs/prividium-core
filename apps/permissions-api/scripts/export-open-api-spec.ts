@@ -4,7 +4,7 @@ import { pino } from 'pino';
 import { numberToHex } from 'viem';
 import { type AppConfig, buildApp } from '#build-app';
 import { evmChain } from '#chains/evm/index';
-import { TargetRpc } from '#rpc/target-rpc';
+import { TargetRpc } from '#chains/evm/rpc/target-rpc';
 
 const MOCK_CHAIN_ID = 506;
 
@@ -47,7 +47,6 @@ const mockDeps = {
     },
     trustXForwardedFor: undefined,
     apiKeyMaxExpirationSeconds: 365 * 24 * 60 * 60, // 1 year
-    publicCodeAddresses: [],
     knownDevWalletsAllowlist: [],
     disclosureMethodsEnabled: true,
     multiOrgEnabled: true,

@@ -1,5 +1,5 @@
 import { describe, expect } from 'vitest';
-import { eth_supportedEntryPoints } from '#rpc/methods/handlers/bundler/eth_supportedEntryPoints';
+import { eth_supportedEntryPoints } from '#chains/evm/rpc/methods/handlers/bundler/eth_supportedEntryPoints';
 import { it } from '#test/rpc/test-bundler-env';
 
 describe('eth_supportedEntryPoints', () => {

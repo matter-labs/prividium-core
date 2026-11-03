@@ -2,7 +2,6 @@ import fastifyCookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import fastifySchedule from '@fastify/schedule';
 import {
-    type Chain,
     type CoreFacts,
     createApiServer,
     type FeatureAuditContext,
@@ -17,6 +16,9 @@ import type { Pool, PoolClient } from 'pg';
 import type { ToadScheduler } from 'toad-scheduler';
 import { type Address, createWalletClient, defineChain, type Hex, http, type WalletClient } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { type ExternalRpc, TargetRpc } from '#chains/evm/rpc/target-rpc';
+import { EventPermissionVerifier } from './chains/evm/rpc/event-permission-verifier';
+import type { AuthorizerFactory } from './chains/evm/rpc/permissions/authorizer';
 import { RepositoriesCoreFacts } from './core-facts/repositories-core-facts';
 import type { Repositories as RepositoriesType } from './db';
 import { type DB, Repositories } from './db';
@@ -93,16 +95,13 @@ import { usersRoutes } from './routes/users-routes';
 import { walletActionsRoutes } from './routes/wallet-actions-routes';
 import { walletRoutes } from './routes/wallet-token-routes';
 import { webauthnUserRoutes } from './routes/webauthn-routes';
+import type { ProxiedChain } from './rpc/chain-rpc';
 import { type RpcLimitsConfig, rpcLimitsConfigSchema } from './rpc/limits-config';
-import type { DispatcherConfig } from './rpc/methods/dispatchers';
-import type { AuthorizerFactory } from './rpc/permissions/authorizer';
-import { type ExternalRpc, TargetRpc } from './rpc/target-rpc';
 import { AdminMfaService } from './services/admin-mfa-service';
 import { ApiKeyService } from './services/api-key-service';
 import { ApplicationsService } from './services/applications-service';
 import { AuditLogsService } from './services/audit-logs-service';
 import { AuthorizationService } from './services/authorization-service';
-import { EventPermissionVerifier } from './services/event-permission-verifier';
 import type { FaucetServiceConfig } from './services/faucet-service';
 import { HealthCheckService } from './services/health-check-service';
 import { type JwksFactory, type JwtValidationData, JwtValidatorService } from './services/jwt-validator-service';
@@ -124,17 +123,6 @@ import { DOCS_SESSION_COOKIE_NAME, isDocsRequest } from './utils/docs-session';
 import type { PinoLogger } from './utils/logger';
 import { metricsServer } from './utils/metrics';
 import type { TargetChainType } from './utils/target-chain';
-
-function parseDispatcherConfig(config: AppConfig['dispatcherConfig']): DispatcherConfig {
-    return {
-        allowedBytecodeHashes: config?.ssoBytecodeHashes
-            ? new Set(config.ssoBytecodeHashes.map((h) => h.toLowerCase() as Hex))
-            : undefined,
-        allowedImplementations: config?.ssoImplementations
-            ? new Set(config.ssoImplementations.map((a) => a.toLowerCase() as Address))
-            : undefined
-    };
-}
 
 function registerDocsAuthGate(
     app: FastifyServer,
@@ -252,7 +240,7 @@ export interface AppConfig {
     rpcAuthorizerFor?: AuthorizerFactory;
     targetRpcUrl: string;
     targetChainType: TargetChainType;
-    chain: Chain;
+    chain: ProxiedChain;
     logger: PinoLogger;
     corsOrigins?: string[];
     authMethods: Env['AUTH_METHODS'];
@@ -278,9 +266,6 @@ export interface AppConfig {
     userPanelUrl?: string;
     swaggerUiAllowedRoles: string[];
     corsCacheDurationMs: number;
-    // Bundler config
-    bundlerEnabled?: boolean;
-    bundlerRpcUrl?: string;
     theGraphApiEnabled?: boolean;
     theGraphApiUrl?: string;
     faucet?: {
@@ -290,10 +275,6 @@ export interface AppConfig {
         stalePendingSeconds: number;
         maxDailySpendWei: bigint;
         txTimeoutMs: number;
-    };
-    dispatcherConfig?: {
-        ssoBytecodeHashes?: string[];
-        ssoImplementations?: string[];
     };
     walletRpcEnabled: boolean;
     tenantsEnabled: boolean;
@@ -313,8 +294,6 @@ export interface AppConfig {
     };
     trustXForwardedFor?: string[];
     apiKeyMaxExpirationSeconds: number;
-    // Basic data for these addresses can be queried (code, nonce, balance)
-    publicCodeAddresses: Address[];
     // Allowlist of dev EOAs that bypass the well-known dev wallet block.
     // Empty (default) in production; populated in local-dev / test envs.
     knownDevWalletsAllowlist: Address[];
@@ -907,21 +886,19 @@ export async function buildApp(db: DB, config: AppConfig) {
         app.register(rpcRoutes, {
             prefix: '/rpc',
             maxBatchSize: rpcLimits.maxBatchSize,
-            targetRpcUrl: config.targetRpcUrl,
-            targetChainType,
-            methodAuthService: authorizationService,
+            surface: chain.rpc({
+                nodeUrl: config.targetRpcUrl,
+                maxBatchSize: rpcLimits.maxBatchSize,
+                repos,
+                methodAuthService: authorizationService,
+                multiOrgEnabled: config.multiOrgEnabled,
+                policyEnabled: config.policyEnabled,
+                disclosureMethodsEnabled: config.disclosureMethodsEnabled,
+                ...(config.rpcObserverFor === undefined ? {} : { rpcObserverFor: config.rpcObserverFor }),
+                ...(config.rpcAuthorizerFor === undefined ? {} : { authorizerFor: config.rpcAuthorizerFor })
+            }),
             sessionAuthValidator,
-            eventVerifier: eventPermissionVerifier,
-            bundlerEnabled: config.bundlerEnabled ?? false,
-            bundlerRpcUrl: config.bundlerRpcUrl,
-            dispatcherConfig: parseDispatcherConfig(config.dispatcherConfig),
-            transactionClassifier,
-            walletRpcEnabled: config.walletRpcEnabled,
-            publicCodeAddresses: config.publicCodeAddresses,
-            disclosureMethodsEnabled: config.disclosureMethodsEnabled,
-            policyEnabled: config.policyEnabled,
-            ...(config.rpcObserverFor === undefined ? {} : { rpcObserverFor: config.rpcObserverFor }),
-            ...(config.rpcAuthorizerFor === undefined ? {} : { authorizerFor: config.rpcAuthorizerFor })
+            walletRpcEnabled: config.walletRpcEnabled
         });
     });
 

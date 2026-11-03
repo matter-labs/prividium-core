@@ -3,8 +3,10 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import pino from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyServer } from '#build-app';
+import { type Authorizer, type AuthorizerFactory, RpcAuthorizer } from '#chains/evm/rpc/permissions/index';
 import { INTERNAL_RPC_ERROR, METHOD_NOT_FOUND_ERROR_CODE } from '#rpc/constants';
-import { type Authorizer, type AuthorizerFactory, RpcAuthorizer } from '#rpc/permissions/index';
+import { tableRpc } from '#rpc/table-rpc';
+import { evmSurface, testRpcServices } from '#test/rpc/evm-surface';
 import { rpcRoutes } from './rpc-routes';
 
 const apps: FastifyServer[] = [];
@@ -17,19 +19,25 @@ function buildPreset(walletRpcEnabled: boolean, authorizerFor?: AuthorizerFactor
 
     app.register(rpcRoutes, {
         prefix: '/rpc',
-        targetRpcUrl: 'http://127.0.0.1:1',
-        targetChainType: 'zksync-os',
-        methodAuthService: {} as never,
-        sessionAuthValidator: { buildSyncHook: () => async () => {} } as never,
-        eventVerifier: {} as never,
-        bundlerEnabled: false,
-        dispatcherConfig: {} as never,
-        transactionClassifier: {} as never,
-        walletRpcEnabled,
-        publicCodeAddresses: [],
-        disclosureMethodsEnabled: false,
-        policyEnabled: false,
-        ...(authorizerFor === undefined ? {} : { authorizerFor })
+        surface: evmSurface(authorizerFor === undefined ? {} : { authorizerFor }),
+        sessionAuthValidator: NO_SESSION_CHECK,
+        walletRpcEnabled
+    });
+    return app;
+}
+
+const NO_SESSION_CHECK = { buildSyncHook: () => async () => {} } as never;
+
+function buildTableApp(walletRpcEnabled: boolean): FastifyServer {
+    const app = Fastify({ loggerInstance: pino({ level: 'silent' }) }).withTypeProvider<ZodTypeProvider>();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    apps.push(app);
+    app.register(rpcRoutes, {
+        prefix: '/rpc',
+        surface: tableRpc({ chain_status: 'public' })(testRpcServices()),
+        sessionAuthValidator: NO_SESSION_CHECK,
+        walletRpcEnabled
     });
     return app;
 }
@@ -46,6 +54,21 @@ describe('rpcRoutes preset', () => {
         expect(app.hasRoute({ method: 'POST', url: '/rpc' })).toBe(true);
         expect(app.hasRoute({ method: 'POST', url: '/rpc/service' })).toBe(true);
         expect(app.hasRoute({ method: 'POST', url: '/rpc/wallet/:token' })).toBe(true);
+    });
+
+    it('mounts only /rpc for a chain without service or wallet routes', async () => {
+        const app = buildTableApp(false);
+        await app.ready();
+
+        expect(app.hasRoute({ method: 'POST', url: '/rpc' })).toBe(true);
+        expect(app.hasRoute({ method: 'POST', url: '/rpc/service' })).toBe(false);
+        expect(app.hasRoute({ method: 'POST', url: '/rpc/wallet/:token' })).toBe(false);
+    });
+
+    it('fails the boot when wallet RPC is on for a chain without a wallet route', async () => {
+        await expect(buildTableApp(true).ready()).rejects.toThrow(
+            'WALLETS_API_ENABLED is on, but the chain serves no wallet RPC'
+        );
     });
 
     it('drops the wallet surface when wallet RPC is off', async () => {

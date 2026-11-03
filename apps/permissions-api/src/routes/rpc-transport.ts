@@ -4,8 +4,13 @@ import type { ZodType } from 'zod/v4';
 import type { FastifyServer } from '#build-app';
 import { rpcErrorHandler } from '#rpc/error-handler';
 import { InvalidRpcRequest } from '#rpc/errors';
-import { assertBatchWithinLimit, type JsonRpcResponse, requestOrBatch, responseOrBatch } from '#rpc/json-rpc';
-import { rpcReqSchema } from '#rpc/rpc-service';
+import {
+    assertBatchWithinLimit,
+    type JsonRpcResponse,
+    requestOrBatchOf,
+    responseOrBatch,
+    rpcRequestSchema
+} from '#rpc/json-rpc';
 import type { PinoLogger } from '#utils/logger';
 
 export type RpcTransportRequest = Omit<FastifyRequest, 'log'> & { log: PinoLogger };
@@ -18,6 +23,7 @@ type RpcTransportOptions = {
     cors: FastifyCorsOptions | false;
     allowApplicationSession?: boolean;
     allowRpcSession?: boolean;
+    callParams: ZodType;
     schema?: {
         params?: ZodType;
         body?: ZodType;
@@ -38,10 +44,11 @@ export function rpcTransport(app: FastifyServer, options: RpcTransportOptions): 
     app.setErrorHandler(rpcErrorHandler);
     app.decorateRequest('rpcRequestId', '');
 
+    const requests = requestOrBatchOf(options.callParams);
     app.addHook('preValidation', async (request) => {
         request.setDecorator('rpcRequestId', null);
         assertBatchWithinLimit(request.body, options.maxBatchSize);
-        const parsed = requestOrBatch.safeParse(request.body);
+        const parsed = requests.safeParse(request.body);
         if (!parsed.success) {
             throw new InvalidRpcRequest('Bad rpc request');
         }
@@ -61,7 +68,7 @@ export function rpcTransport(app: FastifyServer, options: RpcTransportOptions): 
             preHandler: options.preHandler
         },
         async (request, reply) => {
-            reply.rpcRoute = rpcReqSchema.safeParse(request.body).data?.method ?? 'unknown';
+            reply.rpcRoute = rpcRequestSchema.safeParse(request.body).data?.method ?? 'unknown';
             reply.metricRpcHandlerRole = options.role;
 
             const response = await options.execute(request);

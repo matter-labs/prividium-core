@@ -1,8 +1,8 @@
 import { subSeconds } from 'date-fns';
 import { AsyncTask, SimpleIntervalJob } from 'toad-scheduler';
 import type { Address, Hex } from 'viem';
+import type { ExternalRpc } from '#chains/evm/rpc/target-rpc';
 import { type DB, type Repositories, runWithJobContext } from '#db/index';
-import type { ExternalRpc } from '#rpc/target-rpc';
 import { areHexEqual } from '#utils/hex';
 import type { PinoLogger } from '#utils/logger';
 

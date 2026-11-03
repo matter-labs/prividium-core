@@ -17,6 +17,7 @@ export type {
     InterfaceFunction,
     SystemContract
 } from './chain/chain';
+export type { JSONLike, RpcMethodAccess, RpcMethodTable, TableChain, TrimmedRpcMethod } from './chain/rpc-table';
 export {
     areChainAddressesEqual,
     chainAddressListIncludes,
@@ -130,6 +131,7 @@ export { type RequestContextOptions, type RequestHookHost, registerRequestContex
 export {
     type AdmitDenial,
     type AdmitDeniedHook,
+    type JsonRpcParams,
     RPC_ACTOR_TYPES,
     type RpcActorContext,
     type RpcActorType,

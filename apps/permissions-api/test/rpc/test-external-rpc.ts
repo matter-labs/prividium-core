@@ -1,13 +1,19 @@
 import { type Address, type BlockTag, type Hex, type PublicClient, size } from 'viem';
 import type { TypeOf, ZodTypeAny } from 'zod/v4';
-import type { JSONLike, JsonRpcRequest, JsonRpcResponse } from '#rpc/json-rpc';
-import { type ExternalRpc, submitRawTransactionUpstream, type ZksGetProofResponse } from '#rpc/target-rpc';
+import { publicNodeError } from '#chains/evm/rpc/public-node-error';
+import {
+    type ExternalRpc,
+    submitRawTransactionUpstream,
+    TargetRpcCallError,
+    type ZksGetProofResponse
+} from '#chains/evm/rpc/target-rpc';
+import type { JSONLike, JsonRpcError, JsonRpcParams, JsonRpcRequest, JsonRpcResponse } from '#rpc/json-rpc';
 import type { TargetChainType } from '#utils/target-chain';
 import { createMockRpcClient } from './test-mocks';
 
 type HistoryEntry = {
     id: string;
-    params: unknown[];
+    params: JsonRpcParams | undefined;
     method: string;
 };
 
@@ -128,7 +134,7 @@ export class TestExternalRpc implements ExternalRpc {
     delegate(
         id: JsonRpcRequest['id'],
         method: JsonRpcRequest['method'],
-        params: JsonRpcRequest['params']
+        params?: JsonRpcParams
     ): Promise<JsonRpcResponse> {
         const res = this.delegateResponses.get(id.toString());
         if (res === undefined) {
@@ -140,6 +146,10 @@ export class TestExternalRpc implements ExternalRpc {
 
     async submitRawTransaction(id: JsonRpcRequest['id'], rawTx: Hex): Promise<JsonRpcResponse> {
         return submitRawTransactionUpstream(this, id, rawTx);
+    }
+
+    publicError(error: unknown): JsonRpcError | undefined {
+        return error instanceof TargetRpcCallError ? publicNodeError(error) : undefined;
     }
 
     knownTransactions: Set<string> = new Set();

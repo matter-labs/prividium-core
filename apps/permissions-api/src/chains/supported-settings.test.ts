@@ -7,6 +7,7 @@ const noneSet = {
     CRYPTO_NATIVE_LOGIN_ALLOWLIST: [],
     WATCHDOG_WALLETS: [],
     KNOWN_DEV_WALLETS_ALLOWLIST: [],
+    WALLETS_API_ENABLED: false,
     FAUCET_ENABLED: false,
     MULTI_ORG_ENABLED: false,
     DISCLOSURE_METHODS_ENABLED: false
@@ -18,6 +19,7 @@ const everything = {
     CRYPTO_NATIVE_LOGIN_ALLOWLIST: ['0x2'],
     WATCHDOG_WALLETS: ['0x3'],
     KNOWN_DEV_WALLETS_ALLOWLIST: ['0x4'],
+    WALLETS_API_ENABLED: true,
     FAUCET_ENABLED: true,
     POLICY_PORT: 8010,
     MULTI_ORG_ENABLED: true,
@@ -39,11 +41,11 @@ describe('findUnsupportedSettings', () => {
     it.each([
         [
             'walletSignIn',
-            "AUTH_METHODS 'crypto_native', CRYPTO_NATIVE_ADMIN_WALLETS, CRYPTO_NATIVE_LOGIN_ALLOWLIST, WATCHDOG_WALLETS, KNOWN_DEV_WALLETS_ALLOWLIST: unset them"
+            "AUTH_METHODS 'crypto_native', CRYPTO_NATIVE_ADMIN_WALLETS, CRYPTO_NATIVE_LOGIN_ALLOWLIST, WATCHDOG_WALLETS, KNOWN_DEV_WALLETS_ALLOWLIST, WALLETS_API_ENABLED: turn them off"
         ],
-        ['faucet', 'FAUCET_ENABLED: unset it'],
-        ['sequencerCallbacks', 'POLICY_PORT, MULTI_ORG_ENABLED: unset them'],
-        ['disclosureMethods', 'DISCLOSURE_METHODS_ENABLED: unset it']
+        ['faucet', 'FAUCET_ENABLED: turn it off'],
+        ['sequencerCallbacks', 'POLICY_PORT, MULTI_ORG_ENABLED: turn them off'],
+        ['disclosureMethods', 'DISCLOSURE_METHODS_ENABLED: turn it off']
     ] as const)('refuses only the settings that need %s', (capability, refused) => {
         expect(findUnsupportedSettings('chain', { ...FULL, [capability]: false }, everything)).toBe(
             `TARGET_CHAIN_TYPE='chain' does not support ${refused}`
@@ -60,10 +62,10 @@ describe('findUnsupportedSettings', () => {
         };
 
         expect(findUnsupportedSettings('bare', BARE, env)).toBe(
-            "TARGET_CHAIN_TYPE='bare' does not support AUTH_METHODS 'crypto_native', WATCHDOG_WALLETS, KNOWN_DEV_WALLETS_ALLOWLIST, FAUCET_ENABLED: unset them"
+            "TARGET_CHAIN_TYPE='bare' does not support AUTH_METHODS 'crypto_native', WATCHDOG_WALLETS, KNOWN_DEV_WALLETS_ALLOWLIST, FAUCET_ENABLED: turn them off"
         );
         expect(findUnsupportedSettings('bare', BARE, { ...noneSet, FAUCET_ENABLED: true })).toBe(
-            "TARGET_CHAIN_TYPE='bare' does not support FAUCET_ENABLED: unset it"
+            "TARGET_CHAIN_TYPE='bare' does not support FAUCET_ENABLED: turn it off"
         );
     });
 
@@ -71,7 +73,7 @@ describe('findUnsupportedSettings', () => {
         const env = { ...noneSet, POLICY_PORT: 8010, MULTI_ORG_ENABLED: true, DISCLOSURE_METHODS_ENABLED: true };
 
         expect(findUnsupportedSettings('bare', BARE, env)).toBe(
-            "TARGET_CHAIN_TYPE='bare' does not support POLICY_PORT, MULTI_ORG_ENABLED, DISCLOSURE_METHODS_ENABLED: unset them"
+            "TARGET_CHAIN_TYPE='bare' does not support POLICY_PORT, MULTI_ORG_ENABLED, DISCLOSURE_METHODS_ENABLED: turn them off"
         );
     });
 });

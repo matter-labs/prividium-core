@@ -1,9 +1,9 @@
 import { and, eq } from 'drizzle-orm';
 import { isNull } from 'drizzle-orm/sql/expressions/conditions';
 import { type Address, type Hex, verifyMessage } from 'viem';
+import type { ExternalRpc } from '#chains/evm/rpc/target-rpc';
 import type { Repositories } from '#db/index';
 import { walletsTable } from '#db/schema';
-import type { ExternalRpc } from '#rpc/target-rpc';
 import {
     EntityAlreadyExistsError,
     ForbiddenError,

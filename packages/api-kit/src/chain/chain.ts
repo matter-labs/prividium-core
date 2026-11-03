@@ -101,21 +101,21 @@ declare const chainTypeBrand: unique symbol;
 /** A `TARGET_CHAIN_TYPE` value a registered module serves; only the core's chain registry creates one. */
 export type ChainType = string & { readonly [chainTypeBrand]: true };
 
-export interface ChainModule<T extends string = string> {
+export interface ChainModule<T extends string = string, C extends Chain = Chain> {
     readonly id: string;
     /** The `TARGET_CHAIN_TYPE` values this module serves; a shipped value never changes. */
     readonly chainTypes: readonly T[];
     /** Reads the module's settings from `env` and connects to the node; `chainType` is one of `chainTypes`. */
-    connect(options: { nodeUrl: string; chainType: T; env: ChainEnv }): Promise<Chain>;
+    connect(options: { nodeUrl: string; chainType: T; env: ChainEnv }): Promise<C>;
 }
 
 /**
  * Registers a module without loading it: it loads only once `TARGET_CHAIN_TYPE` names one of its chain types, so
  * other deployments never load its code or dependencies.
  */
-export interface ChainModuleRef {
+export interface ChainModuleRef<C extends Chain = Chain> {
     readonly id: string;
     /** Repeated here, so the core maps a chain type to its module before loading any. */
     readonly chainTypes: readonly string[];
-    load(): Promise<ChainModule>;
+    load(): Promise<ChainModule<string, C>>;
 }

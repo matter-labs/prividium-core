@@ -1,5 +1,6 @@
 import { type AdmitDeniedHook, type AuthorizationOverlay, type CoreFacts, createApiServer } from '@repo/api-kit';
 import type { Pool } from 'pg';
+import { TargetRpc } from '#chains/evm/rpc/target-rpc';
 import type { FeatureRuntime } from './build-app';
 import { RepositoriesCoreFacts } from './core-facts/repositories-core-facts';
 import { type DB, Repositories } from './db';
@@ -7,7 +8,6 @@ import { errorHandler } from './error-handler';
 import type { UserWithRoles } from './repositories/users-repository';
 import { admitRoutes } from './routes/admit-routes';
 import { judgeRoutes } from './routes/judge-routes';
-import { TargetRpc } from './rpc/target-rpc';
 import { AdmitService } from './services/admit-service';
 import { AuthorizationService, type SequencerAuthorizer } from './services/authorization-service';
 import { InMemoryDecisionCache } from './services/decision-cache';

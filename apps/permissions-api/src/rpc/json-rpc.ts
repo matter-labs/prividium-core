@@ -1,12 +1,15 @@
+import type { JSONLike, JsonRpcParams } from '@repo/api-kit';
 import { type ZodType, z } from 'zod/v4';
 import { INVALID_REQUEST_ERROR_CODE, METHOD_NOT_FOUND_ERROR_CODE } from './constants';
 import { InvalidRpcRequest } from './errors';
+
+export type { JSONLike, JsonRpcParams } from '@repo/api-kit';
 
 export type JsonRpcRequest = {
     jsonrpc: '2.0';
     id: number | string;
     method: string;
-    params: unknown[];
+    params?: JsonRpcParams;
 };
 
 export type JsonRpcResponse = {
@@ -28,20 +31,6 @@ export type JsonRpcError = {
     data?: unknown;
 };
 
-const jsonSchema = z.union([
-    z.record(
-        z.string(),
-        z.lazy((): ZodType => jsonSchema)
-    ),
-    z.string(),
-    z.number(),
-    z.null(),
-    z.boolean(),
-    z.array(z.lazy((): ZodType => jsonSchema))
-]);
-
-export type JSONLike = z.infer<typeof jsonSchema>;
-
 /**
  * Creates invalid request error response. Uses error code -32600.
  */
@@ -60,14 +49,9 @@ export function request({
 }: {
     id: JsonRpcRequest['id'];
     method: JsonRpcRequest['method'];
-    params: JsonRpcRequest['params'];
+    params?: JsonRpcParams;
 }): JsonRpcRequest {
-    return {
-        jsonrpc: '2.0',
-        id,
-        method,
-        params
-    };
+    return params === undefined ? { jsonrpc: '2.0', id, method } : { jsonrpc: '2.0', id, method, params };
 }
 
 export function response({
@@ -105,14 +89,23 @@ export const MAX_RPC_REQUEST_ID_LENGTH = 128;
 export const rpcMethodNameSchema = z.string().max(MAX_RPC_METHOD_NAME_LENGTH);
 export const rpcRequestIdSchema = z.union([z.string().max(MAX_RPC_REQUEST_ID_LENGTH), z.number()]);
 
-export const rpcRequestSchema = z.object({
-    id: rpcRequestIdSchema,
-    jsonrpc: z.literal('2.0'),
-    method: rpcMethodNameSchema,
-    params: z.array(z.unknown()).optional()
-});
+export const rpcParamsSchema = z.union([z.array(z.unknown()), z.record(z.string(), z.unknown()), z.null()]);
 
-export const requestOrBatch = z.union([rpcRequestSchema, rpcRequestSchema.array()]);
+export function rpcRequestSchemaOf<Params extends ZodType>(params: Params) {
+    return z.object({
+        id: rpcRequestIdSchema,
+        jsonrpc: z.literal('2.0'),
+        method: rpcMethodNameSchema,
+        params: params.optional()
+    });
+}
+
+export const rpcRequestSchema = rpcRequestSchemaOf(rpcParamsSchema);
+
+export function requestOrBatchOf(params: ZodType) {
+    const single = rpcRequestSchemaOf(params);
+    return z.union([single, single.array()]);
+}
 
 // Lets only JSON-RPC response fields reach the client. Keep members `unknown`: a stricter shape
 // fails serialization on an odd node reply and turns the whole batch into an internal error.

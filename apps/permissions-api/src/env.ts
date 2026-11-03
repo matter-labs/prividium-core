@@ -5,6 +5,7 @@ import { config } from 'dotenv';
 import { parse as parseConnectionString } from 'pg-connection-string';
 import { z } from 'zod/v4';
 import { addressSchema } from './utils/schemas/address';
+import { booleanFromString, commaSeparatedString } from './utils/schemas/env-values';
 import { hexSchema } from './utils/schemas/hex-schema';
 import { readSecretFiles } from './utils/secret-files';
 import { evmVariant, SEQUENCER_CALLS_BACK, SERVES_DISCLOSURE_METHODS, SETTLES_TO_L1 } from './utils/target-chain';
@@ -23,17 +24,11 @@ try {
 
 config({ path: [path.join(ROOT_PATH, '.env'), path.join(ROOT_PATH, '.env.local')] });
 
-const commaSeparatedString = z
-    .string()
-    .transform((value) => value.split(','))
-    .pipe(z.string().trim().array().min(1));
-
 const commaSeparatedUrls = z
     .url()
     .transform((value) => value.split(','))
     .pipe(z.string().trim().array().min(1));
 
-const booleanFromString = z.enum(['true', 'false']).transform((value) => value === 'true');
 const portSchema = z.coerce.number().int().min(1).max(65535);
 const MIN_HMAC_SECRET_BYTES = 32;
 const SIWE_HMAC_SECRET_ERROR = 'Each SIWE_HMAC_SECRET entry must be hex encoded and at least 32 bytes (64 hex chars)';
@@ -185,10 +180,6 @@ export const loadEnv = () =>
                         .filter(Boolean);
                 }),
 
-            // Bundler (ERC-4337)
-            BUNDLER_ENABLED: booleanFromString.default(false),
-            BUNDLER_RPC_URL: z.string().optional(),
-
             // The Graph API
             THE_GRAPH_API_ENABLED: booleanFromString.default(false),
             THE_GRAPH_API_URL: z.string().optional(),
@@ -202,12 +193,6 @@ export const loadEnv = () =>
             // Rolling 24h cap on successful claim sum. Set to 0 to disable the cap.
             FAUCET_MAX_DAILY_SPEND_WEI: z.coerce.bigint().nonnegative().optional(),
             FAUCET_TX_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
-
-            // Dynamic Dispatcher Verification (optional - leave empty to disable)
-            // SSO BeaconProxy bytecode hashes (comma-separated)
-            DISPATCHER_SSO_BYTECODE_HASHES: z.string().optional(),
-            // SSO implementation addresses (comma-separated)
-            DISPATCHER_SSO_IMPLEMENTATIONS: z.string().optional(),
 
             // feature flags
             WALLETS_API_ENABLED: booleanFromString,
@@ -246,8 +231,6 @@ export const loadEnv = () =>
             RATE_LIMIT_RPC_MAX: z.coerce.number().default(1000),
             RATE_LIMIT_M2M_MAX: z.coerce.number().default(1000),
             RATE_LIMIT_WINDOW_MS: z.coerce.number().default(60000),
-
-            EXTRA_PUBLIC_CODE_ADDRESSES: commaSeparatedString.pipe(hexSchema.array()).default([]),
 
             // Security overrides.
             // Comma-separated allowlist of EVM addresses that bypass the well-known
@@ -323,14 +306,6 @@ export const loadEnv = () =>
                         });
                         return z.NEVER;
                     }
-                }
-                if (env.BUNDLER_ENABLED && !env.BUNDLER_RPC_URL) {
-                    ctx.addIssue({
-                        code: 'custom',
-                        message: 'BUNDLER_RPC_URL is required when BUNDLER_ENABLED is true',
-                        path: ['BUNDLER_RPC_URL']
-                    });
-                    return z.NEVER;
                 }
 
                 if (env.THE_GRAPH_API_ENABLED && !env.THE_GRAPH_API_URL) {

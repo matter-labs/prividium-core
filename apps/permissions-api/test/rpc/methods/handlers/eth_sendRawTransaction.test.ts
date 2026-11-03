@@ -8,10 +8,10 @@
 import { type Hex, keccak256 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { describe, expect, test } from 'vitest';
+import type { AuthorizedRpcContext } from '#chains/evm/rpc/contexts';
+import { fullAccessHandlers } from '#chains/evm/rpc/handler-sets';
+import { eth_sendRawTransaction } from '#chains/evm/rpc/methods/handlers/eth_sendRawTransaction';
 import { ForbiddenRpcError } from '#rpc/errors';
-import { eth_sendRawTransaction } from '#rpc/methods/handlers/eth_sendRawTransaction';
-import type { AuthorizedRpcContext } from '#rpc/rpc-service';
-import { RpcCallHandler } from '#rpc/rpc-service';
 import { rpcUnitTest } from '#test/rpc/rpc-unit-test-utils';
 import { TestExternalRpc } from '#test/rpc/test-external-rpc';
 import { TestRpcAuthorizer } from '#test/rpc/test-rpc-authorizer';
@@ -61,7 +61,7 @@ function acceptedDelegateResponse(id: string) {
 describe('eth_sendRawTransaction sync upstream', () => {
     test('forwards via eth_sendRawTransactionSync and returns the tx hash from the receipt', async () => {
         const context = fullSequencerContext();
-        const handler = RpcCallHandler.forFullAccess(context);
+        const handler = fullAccessHandlers(context);
         const target = context.targetRpc as TestExternalRpc;
         const rawTx = await signRawTx();
         const txHash = '0x1111111111111111111111111111111111111111111111111111111111111111';
@@ -91,7 +91,7 @@ describe('eth_sendRawTransaction sync upstream', () => {
         // between checkpoints). Async sendRaw would have returned a hash and
         // stranded the caller.
         const context = fullSequencerContext();
-        const handler = RpcCallHandler.forFullAccess(context);
+        const handler = fullAccessHandlers(context);
         const target = context.targetRpc as TestExternalRpc;
         const rawTx = await signRawTx();
 
@@ -117,7 +117,7 @@ describe('eth_sendRawTransaction sync upstream', () => {
 
     test('returns the tx hash when the sync wait times out (EIP-7966 code 4)', async () => {
         const context = fullSequencerContext();
-        const handler = RpcCallHandler.forFullAccess(context);
+        const handler = fullAccessHandlers(context);
         const target = context.targetRpc as TestExternalRpc;
         const rawTx = await signRawTx();
 
@@ -139,7 +139,7 @@ describe('eth_sendRawTransaction sync upstream', () => {
 
     test('passes the EIP-7966 timeout through to a direct eth_sendRawTransactionSync call', async () => {
         const context = fullSequencerContext();
-        const handler = RpcCallHandler.forFullAccess(context);
+        const handler = fullAccessHandlers(context);
         const target = context.targetRpc as TestExternalRpc;
         const rawTx = await signRawTx();
         const timeout = {
@@ -163,7 +163,7 @@ describe('eth_sendRawTransaction sync upstream', () => {
 describe('eth_sendRawTransaction on a besu target', () => {
     test('forwards via plain eth_sendRawTransaction and returns the hash', async () => {
         const context = fullSequencerContext();
-        const handler = RpcCallHandler.forFullAccess(context);
+        const handler = fullAccessHandlers(context);
         const target = context.targetRpc as TestExternalRpc;
         target.chainType = 'besu';
         const rawTx = await signRawTx();
@@ -183,7 +183,7 @@ describe('eth_sendRawTransaction on a besu target', () => {
 
     test('passes through submission errors unchanged', async () => {
         const context = fullSequencerContext();
-        const handler = RpcCallHandler.forFullAccess(context);
+        const handler = fullAccessHandlers(context);
         const target = context.targetRpc as TestExternalRpc;
         target.chainType = 'besu';
         const rawTx = await signRawTx();

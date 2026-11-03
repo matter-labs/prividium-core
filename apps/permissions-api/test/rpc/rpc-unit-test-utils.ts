@@ -1,9 +1,9 @@
 import { it as baseIt } from '@vitest/runner';
 import pino from 'pino';
+import type { AuthorizedRpcContext } from '#chains/evm/rpc/contexts';
+import type { DeployOutcome } from '#chains/evm/rpc/contract-deployment-context';
+import type { BundlerContext } from '#chains/evm/rpc/methods/handlers/bundler/utils/is-bundler-context';
 import type { CreateContractDeployment } from '#repositories/contract-deployments-repository';
-import type { DeployOutcome } from '#rpc/contract-deployment-context';
-import type { BundlerContext } from '#rpc/methods/handlers/bundler/utils/is-bundler-context';
-import type { AuthorizedRpcContext } from '#rpc/rpc-service';
 import { TestExternalRpc } from './test-external-rpc';
 import { createDispatcherConfig } from './test-mocks';
 import { TestRpcAuthorizer } from './test-rpc-authorizer';

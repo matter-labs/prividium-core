@@ -1,10 +1,10 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
 import { rpcTransport } from '#routes/rpc-transport';
-import { MAX_RPC_BATCH_SIZE } from '#rpc/json-rpc';
+import { MAX_RPC_BATCH_SIZE, rpcRequestSchemaOf } from '#rpc/json-rpc';
 import { type RpcLimitsConfig, rpcLimitsConfigSchema } from '#rpc/limits-config';
-import { rpcReqSchema } from '#rpc/rpc-service';
 import type { AuthData } from './auth-data';
 import { registerRateLimitForScope } from './rate-limit-middleware';
 import { MAX_RPC_CONCURRENT_ITEMS, MAX_RPC_CONCURRENT_ITEMS_PER_ACTOR, registerRpcLimits } from './rpc-limits';
@@ -91,7 +91,8 @@ async function buildApp(
                 maxBatchSize: limits.maxBatchSize,
                 cors: prefix === '/rpc/service' ? false : { origin: '*' },
                 preHandler: [],
-                schema: prefix.includes('wallet') ? { body: rpcReqSchema } : undefined,
+                callParams: EVM_CALL_PARAMS,
+                schema: prefix.includes('wallet') ? { body: rpcRequestSchemaOf(EVM_CALL_PARAMS) } : undefined,
                 execute
             });
         }

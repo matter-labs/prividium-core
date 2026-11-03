@@ -1,84 +1,20 @@
 import type { RpcObserver } from '@repo/api-kit';
-import type { Address, PublicClient } from 'viem';
-import { z } from 'zod/v4';
-import type { ContractDeployment, CreateContractDeployment } from '#repositories/contract-deployments-repository';
+import type { z } from 'zod/v4';
 import type { PinoLogger } from '#utils/logger';
 import { jsonRpcOperationCounter, jsonRpcOperationDuration } from '#utils/metrics';
 import { INTERNAL_RPC_ERROR } from './constants';
-import type { DeploymentContext } from './contract-deployment-context';
-import { ForbiddenRpcError, InvalidRpcRequest, RpcException, WrongArguments } from './errors';
-import { FilteredReadRpcError } from './filtered-read-error';
-import {
-    assertBatchWithinLimit,
-    errorResponse,
-    type JsonRpcResponse,
-    rpcMethodNameSchema,
-    rpcRequestIdSchema
-} from './json-rpc';
-import { createBaseRpcMethodList } from './methods/base-rpc-method-list';
-import type { DispatcherConfig } from './methods/dispatchers';
-import { forbiddenMethod, methodNotFound } from './methods/generic-handlers';
-import { requireFullSequencerAccess } from './methods/generic-handlers/require-full-sequencer-access';
-import { bundlerHandlers } from './methods/handlers/bundler';
-import { fullSequencerAccessBroadcastTx } from './methods/handlers/full-sequencer-access-broadcast-tx';
-import { fullSequencerAccessEthCall } from './methods/handlers/full-sequencer-access-eth-call';
-import { prividium_accountDataDisclosure } from './methods/handlers/prividium_accountDataDisclosure';
-import { prividium_tokenBalanceDisclosure } from './methods/handlers/prividium_tokenBalanceDisclosure';
-import { prividium_tokenSupplyDisclosure } from './methods/handlers/prividium_tokenSupplyDisclosure';
-import { createWatchdogRpcMethodList } from './methods/watchdog-rpc-method-list';
-import type { Authorizer, WalletAuthorizer } from './permissions';
-import type { ServiceAuthorizer } from './permissions/service-authorizer';
-import { publicNodeError } from './public-node-error';
-import { type ExternalRpc, TargetRpcCallError } from './target-rpc';
+import { FilteredReadRpcError, ForbiddenRpcError, InvalidRpcRequest, RpcException, WrongArguments } from './errors';
+import { methodNotFound } from './generic-handlers/method-not-found';
+import { assertBatchWithinLimit, errorResponse, type JsonRpcResponse, rpcRequestSchema } from './json-rpc';
+import type { NodeRpc } from './node-rpc';
 import { waitForAll } from './wait-for-all';
 
-export const rpcReqSchema = z.object({
-    id: rpcRequestIdSchema,
-    jsonrpc: z.literal('2.0'),
-    method: rpcMethodNameSchema,
-    params: z.array(z.any()).optional().default([])
-});
-
-export type DeploymentHooks = {
-    onDeployStart: (data: CreateContractDeployment) => Promise<ContractDeployment>;
-    onDeploySuccess: (id: ContractDeployment['id']) => Promise<void>;
-    onDeployError: (id: ContractDeployment['id'], msg: string) => Promise<void>;
-};
-
-export type BaseContext = {
+export type RpcContext = {
     maxBatchSize?: number;
-    targetRpc: ExternalRpc;
-    bundlerRpc: ExternalRpc | null;
-    dispatcherConfig?: DispatcherConfig;
+    targetRpc: NodeRpc;
     logger: PinoLogger;
-    deployment: null | DeploymentContext;
     /** A feature's per-request observer; absent when no feature asked to watch this request. */
     rpcObserver?: RpcObserver;
-};
-
-export type AuthorizedRpcContext = BaseContext & {
-    authorizer: Authorizer;
-    /** Whether the policy listener (`/admit` + `/judge`) is mounted on the
-     * server. Read by full-sequencer-access eth_call to decide whether to
-     * rewrite to debug_traceCall (the validator is active and would otherwise
-     * reject the simulated `from`) or forward as-is. */
-    policyEnabled: boolean;
-};
-
-export type BundlerRpcContext = AuthorizedRpcContext & {
-    bundlerRpc: ExternalRpc;
-    /** Optional dispatcher config for smart account verification */
-    dispatcherConfig?: DispatcherConfig;
-    /** RPC client for dispatcher verification (reading bytecode/storage) */
-    rpcClient: PublicClient;
-};
-
-export type WalletContext = BaseContext & {
-    walletAuthorizer: WalletAuthorizer;
-};
-
-export type ServiceContext = BaseContext & {
-    serviceAuthorizer: ServiceAuthorizer;
 };
 
 export interface MethodHandler<Ctx, TSchema extends z.ZodType> {
@@ -87,7 +23,7 @@ export interface MethodHandler<Ctx, TSchema extends z.ZodType> {
     handle(context: Ctx, method: string, params: z.infer<TSchema>, id: number | string): Promise<JsonRpcResponse>;
 }
 
-export class RpcCallHandler<Ctx extends BaseContext> {
+export class RpcCallHandler<Ctx extends RpcContext> {
     private handlers: Map<string, MethodHandler<Ctx, z.ZodType>>;
     private defaultHandler: MethodHandler<Ctx, z.ZodType>;
     private context: Ctx;
@@ -122,7 +58,7 @@ export class RpcCallHandler<Ctx extends BaseContext> {
 
     private async handleSingleRequest(request: unknown): Promise<JsonRpcResponse> {
         const startedAt = Date.now();
-        const parsed = rpcReqSchema.safeParse(request);
+        const parsed = rpcRequestSchema.safeParse(request);
         const method = this.meteredMethodName(parsed.data?.method);
         try {
             const response = await this.respond(parsed);
@@ -134,7 +70,7 @@ export class RpcCallHandler<Ctx extends BaseContext> {
         }
     }
 
-    private async respond(parsed: z.ZodSafeParseResult<z.infer<typeof rpcReqSchema>>): Promise<JsonRpcResponse> {
+    private async respond(parsed: z.ZodSafeParseResult<z.infer<typeof rpcRequestSchema>>): Promise<JsonRpcResponse> {
         this.context.logger.info({
             message: `rpc call started`,
             rpcReqId: parsed.data?.id,
@@ -147,6 +83,8 @@ export class RpcCallHandler<Ctx extends BaseContext> {
         }
 
         const { method, params, id } = parsed.data;
+        // A call gets its params as sent; records show absent ones as an empty list.
+        const recordedParams = params ?? [];
         try {
             return await this.tryCall(method, params, id);
         } catch (e) {
@@ -167,7 +105,7 @@ export class RpcCallHandler<Ctx extends BaseContext> {
                         // The observer labels a metric by this name; keep it inside the registered set.
                         this.context.rpcObserver.recordDenial({
                             method: this.meteredMethodName(method),
-                            params,
+                            params: recordedParams,
                             error: e
                         });
                     }
@@ -176,7 +114,7 @@ export class RpcCallHandler<Ctx extends BaseContext> {
                         err: e.cause,
                         message: 'Target RPC error in filtered read handler',
                         id,
-                        params,
+                        params: recordedParams,
                         method
                     });
                 } else {
@@ -192,7 +130,7 @@ export class RpcCallHandler<Ctx extends BaseContext> {
                 });
             }
 
-            const nodeError = e instanceof TargetRpcCallError ? publicNodeError(e) : undefined;
+            const nodeError = this.context.targetRpc.publicError?.(e);
             if (nodeError) {
                 this.context.logger.debug(e);
                 return errorResponse({ id, error: nodeError });
@@ -202,7 +140,7 @@ export class RpcCallHandler<Ctx extends BaseContext> {
                 err: e,
                 message: 'Error in handler',
                 id: parsed.data?.id,
-                params: parsed.data?.params,
+                params: recordedParams,
                 method: parsed.data?.method,
                 cause: e instanceof Error ? e.cause : undefined
             });
@@ -228,7 +166,7 @@ export class RpcCallHandler<Ctx extends BaseContext> {
         return method !== undefined && this.handlers.has(method) ? method : 'unknown';
     }
 
-    private async tryCall(method: string, params: unknown[] = [], id: number | string) {
+    private async tryCall(method: string, params: unknown, id: number | string) {
         const handler = this.handlers.get(method) ?? this.defaultHandler;
 
         const validated = handler.paramsSchema.safeParse(params);
@@ -237,40 +175,6 @@ export class RpcCallHandler<Ctx extends BaseContext> {
         }
 
         return handler.handle(this.context, method, validated.data, id);
-    }
-
-    static forFullAccess(
-        context: AuthorizedRpcContext,
-        disclosureMethodsEnabled: boolean = false
-    ): RpcCallHandler<AuthorizedRpcContext> {
-        const bundlerMethods = bundlerHandlers.map(({ name }) => requireFullSequencerAccess(name, 'bundlerRpc'));
-        const disclosureMethods = disclosureMethodsEnabled
-            ? [prividium_accountDataDisclosure, prividium_tokenSupplyDisclosure, prividium_tokenBalanceDisclosure]
-            : [];
-        return new RpcCallHandler(
-            [fullSequencerAccessBroadcastTx, fullSequencerAccessEthCall, ...bundlerMethods, ...disclosureMethods],
-            context,
-            requireFullSequencerAccess('unknown')
-        );
-    }
-
-    static forWatchdog(
-        context: AuthorizedRpcContext,
-        publicCodeAddresses: Address[]
-    ): RpcCallHandler<AuthorizedRpcContext> {
-        return new RpcCallHandler<AuthorizedRpcContext>(
-            createWatchdogRpcMethodList(publicCodeAddresses),
-            context,
-            forbiddenMethod('unknown')
-        );
-    }
-
-    static forRegularAccess(
-        context: AuthorizedRpcContext,
-        publicCodeAddresses: Address[],
-        disclosureMethodsEnabled: boolean
-    ): RpcCallHandler<AuthorizedRpcContext> {
-        return new RpcCallHandler(createBaseRpcMethodList(publicCodeAddresses, disclosureMethodsEnabled), context);
     }
 }
 

@@ -1,7 +1,7 @@
 import type { Address } from 'viem';
 import { describe, expect } from 'vitest';
+import { eth_estimateUserOperationGas } from '#chains/evm/rpc/methods/handlers/bundler/index';
 import { ForbiddenRpcError } from '#rpc/errors';
-import { eth_estimateUserOperationGas } from '#rpc/methods/handlers/bundler/index';
 import { it } from '#test/rpc/test-bundler-env';
 import type { UserOperation } from '#utils/schemas/user-operation';
 

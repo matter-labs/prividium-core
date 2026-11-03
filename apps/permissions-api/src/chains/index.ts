@@ -1,15 +1,19 @@
-import { type Chain, type ChainEnv, type ChainModuleRef, type ChainType, selectChain } from '@repo/api-kit';
+import { type ChainEnv, type ChainType, selectChain } from '@repo/api-kit';
+import type { ProxiedChain, ProxiedChainModuleRef } from '#rpc/chain-rpc';
+import { tableRpc } from '#rpc/table-rpc';
 import { evmChainModule } from './evm';
 import { type ChainSettings, findUnsupportedSettings } from './supported-settings';
 
-export const CORE_CHAIN_MODULES: readonly ChainModuleRef[] = [
+export const CORE_CHAIN_MODULES: readonly ProxiedChainModuleRef[] = [
     { id: evmChainModule.id, chainTypes: evmChainModule.chainTypes, load: async () => evmChainModule }
 ];
 
 /** The module behind each chain type this build serves; an id or a chain type claimed twice fails the boot. */
-export function chainModules(registered: readonly ChainModuleRef[] = []): ReadonlyMap<string, ChainModuleRef> {
+export function chainModules(
+    registered: readonly ProxiedChainModuleRef[] = []
+): ReadonlyMap<string, ProxiedChainModuleRef> {
     const ids = new Set<string>();
-    const byChainType = new Map<string, ChainModuleRef>();
+    const byChainType = new Map<string, ProxiedChainModuleRef>();
     for (const module of [...CORE_CHAIN_MODULES, ...registered]) {
         if (ids.has(module.id)) {
             throw new Error(`Two chain modules are registered as '${module.id}'`);
@@ -34,12 +38,12 @@ export type ChainRegistry = {
     /** The only place a `ChainType` is created; fails the boot on a value no registered module serves. */
     parse(raw: string): ChainType;
     /** Loads the module behind the type, connects, refuses settings the chain cannot honour and selects the chain. */
-    connect(chainType: ChainType, options: ConnectOptions): Promise<Chain>;
+    connect(chainType: ChainType, options: ConnectOptions): Promise<ProxiedChain>;
 };
 
-export function chainRegistry(registered: readonly ChainModuleRef[] = []): ChainRegistry {
+export function chainRegistry(registered: readonly ProxiedChainModuleRef[] = []): ChainRegistry {
     const modules = chainModules(registered);
-    const moduleFor = (chainType: string): ChainModuleRef => {
+    const moduleFor = (chainType: string): ProxiedChainModuleRef => {
         const ref = modules.get(chainType);
         if (ref === undefined) {
             throw new Error(
@@ -64,7 +68,11 @@ export function chainRegistry(registered: readonly ChainModuleRef[] = []): Chain
                     `The '${module.id}' chain module does not serve TARGET_CHAIN_TYPE='${chainType}'; it serves: ${module.chainTypes.join(', ')}`
                 );
             }
-            const chain = await module.connect({ nodeUrl: options.nodeUrl, chainType, env: options.env });
+            const connected = await module.connect({ nodeUrl: options.nodeUrl, chainType, env: options.env });
+            const chain: ProxiedChain = {
+                ...connected,
+                rpc: typeof connected.rpc === 'function' ? connected.rpc : tableRpc(connected.rpc)
+            };
             const unsupportedSettings = findUnsupportedSettings(chainType, chain.capabilities, options.settings);
             if (unsupportedSettings !== undefined) {
                 throw new Error(unsupportedSettings);

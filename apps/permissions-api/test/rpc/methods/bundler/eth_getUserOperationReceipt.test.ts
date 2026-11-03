@@ -1,7 +1,7 @@
 import { getAddress, pad } from 'viem';
 import { describe, expect } from 'vitest';
-import { ZERO_LOGS_BLOOM } from '#rpc/constants';
-import { eth_getUserOperationReceipt } from '#rpc/methods/handlers/bundler/eth_getUserOperationReceipt';
+import { ZERO_LOGS_BLOOM } from '#chains/evm/rpc/constants';
+import { eth_getUserOperationReceipt } from '#chains/evm/rpc/methods/handlers/bundler/eth_getUserOperationReceipt';
 import { it } from '#test/rpc/test-bundler-env';
 
 describe('eth_getUserOperationReceipt', () => {

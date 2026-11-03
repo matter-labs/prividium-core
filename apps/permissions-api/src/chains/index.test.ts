@@ -1,26 +1,30 @@
-import { type Chain, type ChainModule, type ChainModuleRef, selectedChain } from '@repo/api-kit';
+import { selectedChain, type TableChain } from '@repo/api-kit';
 import { describe, expect, it, vi } from 'vitest';
+import type { ProxiedChain, ProxiedChainModule, ProxiedChainModuleRef } from '#rpc/chain-rpc';
+import { tableRpc } from '#rpc/table-rpc';
+import { testRpcServices } from '#test/rpc/evm-surface';
 import { evmChainDefinition } from './evm';
 import { chainModules, chainRegistry } from './index';
 import type { ChainSettings } from './supported-settings';
 
-const unusedModule = (id: string, chainTypes: readonly string[] = [id]): ChainModuleRef => ({
+const unusedModule = (id: string, chainTypes: readonly string[] = [id]): ProxiedChainModuleRef => ({
     id,
     chainTypes,
     load: () => Promise.reject(new Error('unused'))
 });
 
-const bareChain: Chain = {
+const bareChain: ProxiedChain = {
     id: 'bare',
     addresses: evmChainDefinition().addresses,
     contracts: evmChainDefinition().contracts,
     capabilities: { walletSignIn: false, faucet: false, sequencerCallbacks: false, disclosureMethods: false },
     systemContracts: [],
     contractExists: async () => false,
-    accountIsUnused: async () => true
+    accountIsUnused: async () => true,
+    rpc: tableRpc({})
 };
-const bareModule: ChainModule = { id: 'bare', chainTypes: ['bare'], connect: async () => bareChain };
-const bareRef: ChainModuleRef = { id: 'bare', chainTypes: ['bare'], load: async () => bareModule };
+const bareModule: ProxiedChainModule = { id: 'bare', chainTypes: ['bare'], connect: async () => bareChain };
+const bareRef: ProxiedChainModuleRef = { id: 'bare', chainTypes: ['bare'], load: async () => bareModule };
 
 const noneSet: ChainSettings = {
     AUTH_METHODS: ['oidc'],
@@ -28,12 +32,13 @@ const noneSet: ChainSettings = {
     CRYPTO_NATIVE_LOGIN_ALLOWLIST: [],
     WATCHDOG_WALLETS: [],
     KNOWN_DEV_WALLETS_ALLOWLIST: [],
+    WALLETS_API_ENABLED: false,
     FAUCET_ENABLED: false,
     MULTI_ORG_ENABLED: false,
     DISCLOSURE_METHODS_ENABLED: false
 };
 
-const connect = async (raw: string, registered: readonly ChainModuleRef[] = [], settings = noneSet) => {
+const connect = async (raw: string, registered: readonly ProxiedChainModuleRef[] = [], settings = noneSet) => {
     const chains = chainRegistry(registered);
     return chains.connect(chains.parse(raw), { nodeUrl: 'http://node', env: {}, settings });
 };
@@ -71,6 +76,16 @@ describe('chain registry', () => {
         expect(besu.systemContracts).toEqual([]);
     });
 
+    it('serves the method table a module declares', async () => {
+        // This process already handles EVM addresses, so the table's chain keeps EVM's id.
+        const tableChain: TableChain = { ...bareChain, id: 'evm', rpc: { chain_status: 'public' } };
+        const tableModule: ProxiedChainModule = { id: 'table', chainTypes: ['table'], connect: async () => tableChain };
+
+        const chain = await connect('table', [{ id: 'table', chainTypes: ['table'], load: async () => tableModule }]);
+
+        expect([...chain.rpc(testRpcServices()).methodNames]).toEqual(['chain_status']);
+    });
+
     it('loads only the module the chain type names', async () => {
         const other = { id: 'other', chainTypes: ['other'], load: vi.fn(() => Promise.reject(new Error('unused'))) };
 
@@ -80,7 +95,10 @@ describe('chain registry', () => {
     });
 
     it('fails the boot on a module that loads under another id', async () => {
-        const mislabelled: ChainModuleRef = { ...bareRef, load: async () => ({ ...bareModule, id: 'something-else' }) };
+        const mislabelled: ProxiedChainModuleRef = {
+            ...bareRef,
+            load: async () => ({ ...bareModule, id: 'something-else' })
+        };
 
         await expect(connect('bare', [mislabelled])).rejects.toThrow(
             "The chain module registered as 'bare' loaded as 'something-else'"
@@ -88,7 +106,7 @@ describe('chain registry', () => {
     });
 
     it('fails the boot on a module that does not serve the chain type it is registered for', async () => {
-        const narrower: ChainModuleRef = {
+        const narrower: ProxiedChainModuleRef = {
             ...bareRef,
             load: async () => ({ ...bareModule, chainTypes: ['something-else'] })
         };
@@ -100,7 +118,7 @@ describe('chain registry', () => {
 
     it('refuses a setting the chain cannot honour, before the chain is selected', async () => {
         await expect(connect('bare', [bareRef], { ...noneSet, FAUCET_ENABLED: true })).rejects.toThrow(
-            "TARGET_CHAIN_TYPE='bare' does not support FAUCET_ENABLED: unset it"
+            "TARGET_CHAIN_TYPE='bare' does not support FAUCET_ENABLED: turn it off"
         );
 
         expect(selectedChain().id).toBe('evm');

@@ -1,6 +1,6 @@
 import { it as baseIt } from '@vitest/runner';
-import type { BundlerContext } from '#rpc/methods/handlers/bundler/utils/is-bundler-context';
-import type { BundlerRpcContext } from '#rpc/rpc-service';
+import type { BundlerRpcContext } from '#chains/evm/rpc/contexts';
+import type { BundlerContext } from '#chains/evm/rpc/methods/handlers/bundler/utils/is-bundler-context';
 import { TestExternalRpc } from './test-external-rpc';
 import { createDispatcherConfig, createMockRpcClient } from './test-mocks';
 import { TestRpcAuthorizer } from './test-rpc-authorizer';

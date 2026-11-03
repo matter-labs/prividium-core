@@ -1,8 +1,8 @@
 import { it as baseIt } from '@vitest/runner';
 import { describe, expect, vi } from 'vitest';
-import { ZERO_LOGS_BLOOM } from '#rpc/constants';
-import { eth_getTransactionReceipt } from '#rpc/methods/wallet-rules/eth_getTransactionReceipt';
-import type { WalletContext } from '#rpc/rpc-service';
+import { ZERO_LOGS_BLOOM } from '#chains/evm/rpc/constants';
+import type { WalletContext } from '#chains/evm/rpc/contexts';
+import { eth_getTransactionReceipt } from '#chains/evm/rpc/methods/wallet-rules/eth_getTransactionReceipt';
 import { TestExternalRpc } from '#test/rpc/test-external-rpc';
 
 type WalletFixture = {

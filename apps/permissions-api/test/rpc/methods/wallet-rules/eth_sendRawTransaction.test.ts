@@ -2,9 +2,9 @@ import { pino } from 'pino';
 import { keccak256 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { describe, expect, test, vi } from 'vitest';
-import { eth_sendRawTransaction } from '#rpc/methods/wallet-rules/eth_sendRawTransaction';
-import type { WalletAuthorizer } from '#rpc/permissions/wallet-authorizer';
-import type { WalletContext } from '#rpc/rpc-service';
+import type { WalletContext } from '#chains/evm/rpc/contexts';
+import { eth_sendRawTransaction } from '#chains/evm/rpc/methods/wallet-rules/eth_sendRawTransaction';
+import type { WalletAuthorizer } from '#chains/evm/rpc/permissions/wallet-authorizer';
 import { TestExternalRpc } from '#test/rpc/test-external-rpc';
 
 const SIGNER_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';

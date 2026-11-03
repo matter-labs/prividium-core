@@ -25,9 +25,12 @@ export type RpcActorContext = {
     traceId: string | null;
 };
 
+// Null is not JSON-RPC, but clients send it for a method without params, and nodes take it as none.
+export type JsonRpcParams = unknown[] | Record<string, unknown> | null;
+
 export type RpcDenial = {
     method: string;
-    params: unknown[];
+    params: JsonRpcParams;
     error: { message: string; reason: string; ruleId?: string };
 };
 

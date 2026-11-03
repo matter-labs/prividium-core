@@ -4,9 +4,9 @@ import { areChainAddressesEqual, type ChainAddress } from '@repo/api-kit';
 import { fromUnixTime, isFuture } from 'date-fns';
 import { type Address, type Hex, verifyMessage } from 'viem';
 import { parseSiweMessage } from 'viem/siwe';
+import { AddressSet } from '#chains/evm/rpc/address-set';
 import type { Repositories, TxType } from '#db/index';
 import { type TargetType, TargetTypes, type UserSource, UserSources } from '#db/schema';
-import { AddressSet } from '#rpc/address-set';
 import {
     ForbiddenError,
     InvalidInputError,

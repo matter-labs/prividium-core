@@ -4,7 +4,7 @@ import {
     decodeSsoCalldata,
     ERC7579_CALLTYPE,
     SSO_EXECUTE_SELECTOR
-} from '#rpc/methods/handlers/bundler/utils/sso-calldata';
+} from '#chains/evm/rpc/methods/handlers/bundler/utils/sso-calldata';
 
 // =============================================================================
 // Test ABI Definitions (mirrors production constants)

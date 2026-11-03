@@ -3,16 +3,19 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import pino from 'pino';
 import { type Address, encodeFunctionData, type Hex, parseAbi, toFunctionSelector } from 'viem';
 import { describe, expect } from 'vitest';
+import { EventPermissionVerifier } from '#chains/evm/rpc/event-permission-verifier';
+import { regularHandlers } from '#chains/evm/rpc/handler-sets';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
+import { RpcAuthorizer } from '#chains/evm/rpc/permissions/rpc-authorizer';
 import { type DB, Repositories } from '#db/index';
 import type { MethodRule } from '#db/schema';
 import { AuthData } from '#middleware/auth-data';
 import { regularRpcRoutes } from '#routes/regular-rpc-routes';
 import { FORBIDDEN_ERROR_CODE } from '#rpc/constants';
-import { RpcAuthorizer } from '#rpc/permissions/rpc-authorizer';
+import { evmContext } from '#test/rpc/evm-surface';
 import { TestExternalRpc } from '#test/rpc/test-external-rpc';
 import { it } from '#test/unit-test-context';
 import { type AuthorizationResult, AuthorizationService } from './authorization-service';
-import { EventPermissionVerifier } from './event-permission-verifier';
 
 const wallet: Address = '0x1111111111111111111111111111111111111111';
 const other: Address = '0x2222222222222222222222222222222222222222';
@@ -91,23 +94,28 @@ describe('argument decoding in direct and batched authorization', () => {
         app.setSerializerCompiler(serializerCompiler);
         app.register(regularRpcRoutes, {
             prefix: '/rpc',
+            callParams: EVM_CALL_PARAMS,
             preHandler: async (request) => {
                 request.auth = auth;
             },
-            buildContext: (request) => ({
-                targetRpc,
-                authorizer: new RpcAuthorizer(
-                    auth,
-                    service,
-                    repos,
-                    new EventPermissionVerifier(repos, false),
-                    targetRpc,
-                    request.log,
-                    request.id
-                )
-            }),
-            publicCodeAddresses: [],
-            disclosureMethodsEnabled: false
+            handlersFor: async (request) =>
+                regularHandlers(
+                    evmContext({
+                        targetRpc,
+                        authorizer: new RpcAuthorizer(
+                            auth,
+                            service,
+                            repos,
+                            new EventPermissionVerifier(repos, false),
+                            targetRpc,
+                            request.log,
+                            request.id
+                        )
+                    }),
+                    [],
+                    false
+                ),
+            methodNames: new Set<string>()
         });
         const rpcCall = (data: Hex, id: number) => {
             targetRpc.registerDelegate(String(id), { jsonrpc: '2.0', id, result: '0x' });

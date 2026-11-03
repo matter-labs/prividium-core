@@ -1,15 +1,20 @@
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import pino from 'pino';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { FastifyServer } from '#build-app';
+import { fullAccessHandlers, regularHandlers } from '#chains/evm/rpc/handler-sets';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
+import type { Authorizer } from '#chains/evm/rpc/permissions/index';
+import type { ExternalRpc } from '#chains/evm/rpc/target-rpc';
 import { INVALID_REQUEST_ERROR_CODE } from '#rpc/constants';
 import { MAX_RPC_METHOD_NAME_LENGTH } from '#rpc/json-rpc';
-import type { Authorizer } from '#rpc/permissions/index';
-import type { ExternalRpc } from '#rpc/target-rpc';
+import { tableRpc } from '#rpc/table-rpc';
+import { evmContext, evmSurface, testRpcServices } from '#test/rpc/evm-surface';
+import { fakeNode } from '#test/rpc/fake-node';
 import { metricsServer } from '#utils/metrics';
 import { regularRpcRoutes } from './regular-rpc-routes';
-import { serviceRpcRoutes, walletRpcRoutes } from './rpc-routes';
+import { rpcRoutes, serviceRpcRoutes, walletRpcRoutes } from './rpc-routes';
 
 const apps: FastifyServer[] = [];
 
@@ -41,17 +46,21 @@ async function methodLabelsFor(role: string): Promise<Set<string>> {
     );
 }
 
+const EVM = evmSurface();
+
 function registerRegularRoutes(app: FastifyServer, fullSequencerAccess: boolean): void {
     const targetRpc = { chainType: 'besu', delegate: async () => ({ jsonrpc: '2.0', id: 1, result: '0x1' }) };
+    const context = evmContext({
+        targetRpc: targetRpc as unknown as ExternalRpc,
+        authorizer: { hasFullSequencerAccess: async () => fullSequencerAccess } as unknown as Authorizer
+    });
     app.register(regularRpcRoutes, {
         prefix: '/rpc',
+        callParams: EVM_CALL_PARAMS,
         preHandler: async () => {},
-        buildContext: () => ({
-            targetRpc: targetRpc as unknown as ExternalRpc,
-            authorizer: { hasFullSequencerAccess: async () => fullSequencerAccess } as unknown as Authorizer
-        }),
-        publicCodeAddresses: [],
-        disclosureMethodsEnabled: false
+        handlersFor: async () =>
+            fullSequencerAccess ? fullAccessHandlers(context) : regularHandlers(context, [], false),
+        methodNames: EVM.methodNames
     });
 }
 
@@ -65,18 +74,8 @@ afterEach(async () => {
 
 describe('JSON-RPC metrics', () => {
     it('reports the regular RPC surface', async () => {
-        const targetRpc = { chainType: 'besu', delegate: async () => ({ jsonrpc: '2.0', id: 1, result: '0x1' }) };
         const app = buildTestApp();
-        app.register(regularRpcRoutes, {
-            prefix: '/rpc',
-            preHandler: async () => {},
-            buildContext: () => ({
-                targetRpc: targetRpc as unknown as ExternalRpc,
-                authorizer: { hasFullSequencerAccess: async () => false } as unknown as Authorizer
-            }),
-            publicCodeAddresses: [],
-            disclosureMethodsEnabled: false
-        });
+        registerRegularRoutes(app, false);
 
         const reported = await requestsReported('rpc', async () => {
             const response = await app.inject({
@@ -94,9 +93,10 @@ describe('JSON-RPC metrics', () => {
         const app = buildTestApp();
         app.register(serviceRpcRoutes, {
             prefix: '/service',
+            callParams: EVM_CALL_PARAMS,
             sessionAuthValidator: { buildSyncHook: () => async () => {} } as never,
-            targetRpcUrl: 'http://127.0.0.1:1',
-            targetChainType: 'zksync-os'
+            service: EVM.service!,
+            methodNames: EVM.methodNames
         });
 
         const reported = await requestsReported('service-rpc', async () => {
@@ -120,10 +120,9 @@ describe('JSON-RPC metrics', () => {
         });
         app.register(walletRpcRoutes, {
             prefix: '/wallet',
-            methodAuthService: {} as never,
-            targetRpcUrl: 'http://127.0.0.1:1',
-            targetChainType: 'zksync-os',
-            transactionClassifier: {} as never
+            callParams: EVM_CALL_PARAMS,
+            wallet: EVM.wallet!,
+            methodNames: EVM.methodNames
         });
 
         const reported = await requestsReported('wallet-rpc', async () => {
@@ -180,5 +179,26 @@ describe('JSON-RPC metrics', () => {
         });
 
         expect(reported).toBe(0);
+    });
+
+    it("labels a chain's calls by the methods its table lists", async () => {
+        const node = await fakeNode(() => ({ result: 'ok' }));
+        onTestFinished(() => node.close());
+        const app = buildTestApp();
+        app.register(rpcRoutes, {
+            prefix: '/rpc',
+            surface: tableRpc({ chain_status: 'public' })(testRpcServices({ nodeUrl: node.url })),
+            sessionAuthValidator: { buildSyncHook: () => async () => {} } as never,
+            walletRpcEnabled: false
+        });
+        const statusBefore = await reportedFor('rpc', 'chain_status');
+        const unknownBefore = await reportedFor('rpc', 'unknown');
+
+        for (const method of ['chain_status', 'eth_chainId', `made_up_${Date.now()}`]) {
+            expect((await rpcCall(app, method)).statusCode).toBe(200);
+        }
+
+        expect(await reportedFor('rpc', 'chain_status')).toBe(statusBefore + 1);
+        expect(await reportedFor('rpc', 'unknown')).toBe(unknownBefore + 2);
     });
 });

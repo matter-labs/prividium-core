@@ -3,18 +3,15 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import pino from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyServer } from '#build-app';
-import {
-    FORBIDDEN_ERROR_CODE,
-    INVALID_REQUEST_ERROR_CODE,
-    METHOD_NOT_FOUND_ERROR_CODE,
-    UNAUTHORIZED_ERROR_CODE
-} from '#rpc/constants';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
+import { FORBIDDEN_ERROR_CODE, INVALID_REQUEST_ERROR_CODE, UNAUTHORIZED_ERROR_CODE } from '#rpc/constants';
 import { ForbiddenRpcError } from '#rpc/errors';
+import { openToPublic } from '#rpc/generic-handlers/open-to-public';
 import { MAX_RPC_BATCH_SIZE } from '#rpc/json-rpc';
-import type { Authorizer } from '#rpc/permissions/index';
-import type { ExternalRpc } from '#rpc/target-rpc';
+import type { NodeRpc } from '#rpc/node-rpc';
+import { RpcCallHandler, type RpcContext } from '#rpc/rpc-service';
 import { UnauthorizedError } from '#utils/error-types';
-import { type RegularRpcContext, type RegularRpcRoutesOptions, regularRpcRoutes } from './regular-rpc-routes';
+import { type RegularRpcRoutesOptions, regularRpcRoutes } from './regular-rpc-routes';
 
 const apps: FastifyServer[] = [];
 
@@ -30,28 +27,31 @@ afterEach(async () => {
     await Promise.all(apps.splice(0).map((app) => app.close()));
 });
 
+const METHOD_NAMES = new Set(['eth_chainId']);
+
+function chainIdHandlers(delegate: NodeRpc['delegate'], request: { log: RpcContext['logger'] }) {
+    return new RpcCallHandler<RpcContext>([openToPublic('eth_chainId')], {
+        targetRpc: { delegate },
+        logger: request.log
+    });
+}
+
 describe('regularRpcRoutes', () => {
-    it('serves the regular RPC surface from one application-built request context', async () => {
+    it('serves /rpc from the handlers the chain builds for each request', async () => {
         const delegate = vi.fn().mockResolvedValue({ jsonrpc: '2.0', id: 7, result: '0x1092' });
-        const targetRpc = {
-            chainType: 'besu',
-            delegate
-        } as unknown as ExternalRpc;
-        const hasFullSequencerAccess = vi.fn().mockResolvedValue(false);
-        const authorizer = { hasFullSequencerAccess } as unknown as Authorizer;
         const authenticate = vi.fn(async () => {});
-        const buildContext = vi.fn((request) => {
+        const handlersFor = vi.fn(async (request) => {
             expect(request.log).toBeDefined();
-            return { targetRpc, authorizer };
-        }) satisfies RegularRpcRoutesOptions['buildContext'];
+            return chainIdHandlers(delegate, request);
+        }) satisfies RegularRpcRoutesOptions['handlersFor'];
         const app = buildTestApp();
 
         app.register(regularRpcRoutes, {
             prefix: '/rpc',
+            callParams: EVM_CALL_PARAMS,
             preHandler: authenticate,
-            buildContext,
-            publicCodeAddresses: [],
-            disclosureMethodsEnabled: false
+            handlersFor,
+            methodNames: METHOD_NAMES
         });
 
         const response = await app.inject({
@@ -63,9 +63,7 @@ describe('regularRpcRoutes', () => {
         expect(response.statusCode).toBe(200);
         expect(response.json()).toEqual({ jsonrpc: '2.0', id: 7, result: '0x1092' });
         expect(authenticate).toHaveBeenCalledOnce();
-        expect(buildContext).toHaveBeenCalledOnce();
-        expect(buildContext.mock.calls[0]).toHaveLength(1);
-        expect(hasFullSequencerAccess).toHaveBeenCalledOnce();
+        expect(handlersFor).toHaveBeenCalledOnce();
         expect(delegate).toHaveBeenCalledWith(7, 'eth_chainId', []);
     });
 
@@ -74,12 +72,12 @@ describe('regularRpcRoutes', () => {
 
         app.register(regularRpcRoutes, {
             prefix: '/rpc',
+            callParams: EVM_CALL_PARAMS,
             preHandler: async () => {},
-            buildContext: () => {
+            handlersFor: () => {
                 throw new Error('not reached');
             },
-            publicCodeAddresses: [],
-            disclosureMethodsEnabled: false
+            methodNames: METHOD_NAMES
         });
 
         const [service, wallet] = await Promise.all([
@@ -91,20 +89,20 @@ describe('regularRpcRoutes', () => {
         expect(wallet.statusCode).toBe(404);
     });
 
-    it('stops before authorization and delegation when authentication fails', async () => {
+    it('stops before the chain builds handlers when authentication fails', async () => {
         const delegate = vi.fn();
         const authenticate = vi.fn(async () => {
             throw new UnauthorizedError();
         });
-        const buildContext = vi.fn();
+        const handlersFor = vi.fn();
         const app = buildTestApp();
 
         app.register(regularRpcRoutes, {
             prefix: '/rpc',
+            callParams: EVM_CALL_PARAMS,
             preHandler: authenticate,
-            buildContext,
-            publicCodeAddresses: [],
-            disclosureMethodsEnabled: false
+            handlersFor,
+            methodNames: METHOD_NAMES
         });
 
         const response = await app.inject({
@@ -116,65 +114,42 @@ describe('regularRpcRoutes', () => {
         expect(response.statusCode).toBe(200);
         expect(response.json()).toMatchObject({ id: 8, error: { code: UNAUTHORIZED_ERROR_CODE } });
         expect(authenticate).toHaveBeenCalledOnce();
-        expect(buildContext).not.toHaveBeenCalled();
+        expect(handlersFor).not.toHaveBeenCalled();
         expect(delegate).not.toHaveBeenCalled();
     });
-});
 
-describe('regularRpcRoutes optional capabilities', () => {
-    const bundlerDisabled = { code: METHOD_NOT_FOUND_ERROR_CODE, message: 'Bundler is not enabled' };
-
-    async function callSupportedEntryPoints(context: RegularRpcContext) {
+    it.each([
+        ['null', null],
+        ['named', { a: 1 }]
+    ])('refuses a whole request with a call of %s params on a chain that takes lists only', async (_, params) => {
+        const handlersFor = vi.fn();
         const app = buildTestApp();
         app.register(regularRpcRoutes, {
             prefix: '/rpc',
+            callParams: EVM_CALL_PARAMS,
             preHandler: async () => {},
-            buildContext: () => context,
-            publicCodeAddresses: [],
-            disclosureMethodsEnabled: false
+            handlersFor,
+            methodNames: METHOD_NAMES
         });
+        const odd = { jsonrpc: '2.0', id: 10, method: 'eth_chainId', params };
 
-        return app.inject({
-            method: 'POST',
-            url: '/rpc',
-            payload: { jsonrpc: '2.0', id: 1, method: 'eth_supportedEntryPoints', params: [] }
-        });
-    }
-
-    function minimalContext(): RegularRpcContext {
-        return {
-            targetRpc: { chainType: 'besu', delegate: vi.fn() } as unknown as ExternalRpc,
-            authorizer: { hasFullSequencerAccess: async () => false } as unknown as Authorizer
-        };
-    }
-
-    it('fails closed when the application omits the capability', async () => {
-        const response = await callSupportedEntryPoints(minimalContext());
-
-        expect(response.statusCode).toBe(200);
-        expect(response.json()).toMatchObject({ id: 1, error: bundlerDisabled });
-    });
-
-    it('fails closed when the application supplies the capability as undefined', async () => {
-        const response = await callSupportedEntryPoints({ ...minimalContext(), bundlerRpc: undefined });
-
-        expect(response.statusCode).toBe(200);
-        expect(response.json()).toMatchObject({ id: 1, error: bundlerDisabled });
+        for (const payload of [odd, [{ jsonrpc: '2.0', id: 9, method: 'eth_chainId', params: [] }, odd]]) {
+            const response = await app.inject({ method: 'POST', url: '/rpc', payload });
+            expect(response.json()).toMatchObject({ id: null, error: { code: INVALID_REQUEST_ERROR_CODE } });
+        }
+        expect(handlersFor).not.toHaveBeenCalled();
     });
 });
 
 describe('regularRpcRoutes response serialization', () => {
-    function registerRoutes(delegate: ExternalRpc['delegate'], preHandler = async () => {}): FastifyServer {
+    function registerRoutes(delegate: NodeRpc['delegate'], preHandler = async () => {}): FastifyServer {
         const app = buildTestApp();
         app.register(regularRpcRoutes, {
             prefix: '/rpc',
+            callParams: EVM_CALL_PARAMS,
             preHandler,
-            buildContext: () => ({
-                targetRpc: { chainType: 'besu', delegate } as unknown as ExternalRpc,
-                authorizer: { hasFullSequencerAccess: async () => false } as unknown as Authorizer
-            }),
-            publicCodeAddresses: [],
-            disclosureMethodsEnabled: false
+            handlersFor: async (request) => chainIdHandlers(delegate, request),
+            methodNames: METHOD_NAMES
         });
         return app;
     }
@@ -278,13 +253,10 @@ describe('regularRpcRoutes batch validation', () => {
         const app = buildTestApp();
         app.register(regularRpcRoutes, {
             prefix: '/rpc',
+            callParams: EVM_CALL_PARAMS,
             preHandler: async () => {},
-            buildContext: () => ({
-                targetRpc: { chainType: 'besu', delegate: vi.fn() } as unknown as ExternalRpc,
-                authorizer: { hasFullSequencerAccess: async () => false } as unknown as Authorizer
-            }),
-            publicCodeAddresses: [],
-            disclosureMethodsEnabled: false
+            handlersFor: async (request) => chainIdHandlers(vi.fn(), request),
+            methodNames: METHOD_NAMES
         });
         return app;
     }

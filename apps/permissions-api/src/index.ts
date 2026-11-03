@@ -1,6 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-    type ChainModuleRef,
     type DatabaseCredentials,
     type FeaturePermission,
     type PoolState,
@@ -13,6 +12,7 @@ import type { Pool } from 'pg';
 import { type AppConfig, buildApp, type FeatureRuntime } from './build-app';
 import { buildPolicyApp, type PolicyAppConfig } from './build-policy-app';
 import { chainRegistry } from './chains';
+import type { AuthorizerFactory } from './chains/evm/rpc/permissions/authorizer';
 import { RepositoriesCoreFacts } from './core-facts/repositories-core-facts';
 import { createDb } from './db';
 import { auditAudienceIndexIsValid } from './db/audit-audience-index';
@@ -21,9 +21,9 @@ import { runMigrations } from './db/migrate';
 import { loadEnv } from './env';
 import { findAuthorizerConflict } from './feature-host/feature-conflicts';
 import { PermissionCatalog } from './permissions/permission-catalog';
+import type { ProxiedChainModuleRef } from './rpc/chain-rpc';
 import { rpcLimitsConfigSchema } from './rpc/limits-config';
-import type { AuthorizerFactory } from './rpc/permissions/authorizer';
-import { setUpstreamRequestTimeout } from './rpc/target-rpc';
+import { setUpstreamRequestTimeout } from './rpc/node-rpc';
 import { prepareDatabase } from './services/prepare-database';
 import { syncSystemContracts } from './services/system-contracts/sync';
 import { createWalletAssociationGuard } from './services/wallet-association-guard';
@@ -115,7 +115,7 @@ export type ServiceFeatures = {
     /** Connects the pool when DATABASE_AUTH names its mode. */
     databaseCredentials?: DatabaseCredentials;
     /** Chain modules this build can front besides the core's own; `TARGET_CHAIN_TYPE` picks one, and only that one loads. */
-    chains?: readonly ChainModuleRef[];
+    chains?: readonly ProxiedChainModuleRef[];
 };
 
 const MIGRATION_ADVISORY_LOCK_ID = 0x91620;
@@ -230,7 +230,7 @@ export async function start(features: ServiceFeatures = {}) {
         permissionCatalog,
         logger: logger.child({}, { level: env.LOG_LEVEL }),
         targetRpcUrl: env.SEQUENCER_RPC_URL,
-        // TODO(PRIV-595): the RPC pipeline is EVM code; another chain runs it as zksync-os, as before chain modules.
+        // TODO(PRIV-625): EVM features still read the node through TargetRpc; another chain runs them as zksync-os.
         targetChainType: evmVariant(env.TARGET_CHAIN_TYPE) ?? 'zksync-os',
         corsOrigins: env.CORS_ORIGIN,
         oidcOpts: deps.oidcOpts,
@@ -254,9 +254,6 @@ export async function start(features: ServiceFeatures = {}) {
         userPanelUrl: env.USER_PANEL_URL ?? (env.WEBAUTHN_ORIGIN.length === 1 ? env.WEBAUTHN_ORIGIN[0] : undefined),
         swaggerUiAllowedRoles: env.SWAGGER_UI_ALLOWED_ROLES,
         corsCacheDurationMs: env.CORS_CACHE_DURATION_MS,
-        // Bundler config
-        bundlerEnabled: env.BUNDLER_ENABLED,
-        bundlerRpcUrl: env.BUNDLER_RPC_URL,
         theGraphApiEnabled: env.THE_GRAPH_API_ENABLED,
         theGraphApiUrl: env.THE_GRAPH_API_URL,
         // Faucet config. When FAUCET_ENABLED is true the conditional env validation in env.ts
@@ -271,10 +268,6 @@ export async function start(features: ServiceFeatures = {}) {
                   txTimeoutMs: env.FAUCET_TX_TIMEOUT_MS
               }
             : undefined,
-        dispatcherConfig: {
-            ssoBytecodeHashes: env.DISPATCHER_SSO_BYTECODE_HASHES?.split(','),
-            ssoImplementations: env.DISPATCHER_SSO_IMPLEMENTATIONS?.split(',')
-        },
         walletRpcEnabled: env.WALLETS_API_ENABLED,
         tenantsEnabled: env.TENANTS_ENABLED,
         multiOrgEnabled: env.MULTI_ORG_ENABLED,
@@ -293,7 +286,6 @@ export async function start(features: ServiceFeatures = {}) {
         },
         trustXForwardedFor: env.TRUST_X_FORWARDED_FOR,
         apiKeyMaxExpirationSeconds: env.API_KEY_MAX_EXPIRATION_SECONDS,
-        publicCodeAddresses: env.EXTRA_PUBLIC_CODE_ADDRESSES,
         knownDevWalletsAllowlist: env.KNOWN_DEV_WALLETS_ALLOWLIST,
         disclosureMethodsEnabled: env.DISCLOSURE_METHODS_ENABLED,
         brandName: env.BRAND_NAME,

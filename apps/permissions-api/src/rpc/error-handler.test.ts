@@ -4,10 +4,11 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import pino from 'pino';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyServer } from '#build-app';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
 import { rpcTransport } from '#routes/rpc-transport';
 import { RateLimitError, UnauthorizedError } from '#utils/error-types';
 import { INTERNAL_RPC_ERROR, INVALID_REQUEST_ERROR_CODE, UNAUTHORIZED_ERROR_CODE } from './constants';
-import { rpcReqSchema } from './rpc-service';
+import { rpcRequestSchemaOf } from './json-rpc';
 
 const captureException = vi.fn(() => 'test-event');
 
@@ -28,7 +29,8 @@ function buildApp() {
             role: 'wallet',
             cors: false,
             preHandler: authenticate,
-            schema: { body: rpcReqSchema },
+            callParams: EVM_CALL_PARAMS,
+            schema: { body: rpcRequestSchemaOf(EVM_CALL_PARAMS) },
             execute
         });
     });

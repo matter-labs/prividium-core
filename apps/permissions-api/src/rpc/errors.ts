@@ -91,3 +91,11 @@ export class UpstreamTimeoutError extends RpcException {
         super('Upstream RPC request timed out', INTERNAL_RPC_ERROR, 'upstream_timeout');
     }
 }
+
+/** Node error envelope exposed only by filtered reads that cannot leak unfiltered data. */
+export class FilteredReadRpcError extends RpcException {
+    constructor(code: number, message: string, data: unknown, cause: unknown) {
+        super(message, code, undefined, data);
+        this.cause = cause;
+    }
+}

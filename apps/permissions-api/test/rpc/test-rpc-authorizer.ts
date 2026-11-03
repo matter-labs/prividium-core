@@ -1,9 +1,9 @@
 // Mock authorizer that allows everything by default
 import type { Address, Hex } from 'viem';
+import { AddressSet } from '#chains/evm/rpc/address-set';
+import type { GetLogsFilter } from '#chains/evm/rpc/methods/handlers/eth_getLogs';
+import type { Authorizer, DeploymentAuthorization, DisclosureConfig, LogData } from '#chains/evm/rpc/permissions/index';
 import type { MethodAccessType } from '#db/schema';
-import { AddressSet } from '#rpc/address-set';
-import type { GetLogsFilter } from '#rpc/methods/handlers/eth_getLogs';
-import type { Authorizer, DeploymentAuthorization, DisclosureConfig, LogData } from '#rpc/permissions/index';
 import type { AuthorizationResult } from '#services/authorization-service';
 
 const ALLOW_FROM_GENESIS: DisclosureConfig = { disclosureStartBlock: '0x0' };

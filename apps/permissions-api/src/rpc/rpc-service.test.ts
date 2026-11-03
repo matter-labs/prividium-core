@@ -2,7 +2,10 @@ import pino from 'pino';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod/v4';
-import { WATCHDOG_GRANT } from '#permissions/watchdog-grant';
+import type { AuthorizedRpcContext } from '#chains/evm/rpc/contexts';
+import { fullAccessHandlers, watchdogHandlers } from '#chains/evm/rpc/handler-sets';
+import { createWatchdogRpcMethodList } from '#chains/evm/rpc/methods/watchdog-rpc-method-list';
+import { WATCHDOG_GRANT } from '#chains/evm/watchdog-grant';
 import { TestExternalRpc } from '#test/rpc/test-external-rpc';
 import { TestRpcAuthorizer } from '#test/rpc/test-rpc-authorizer';
 import { jsonRpcOperationCounter } from '#utils/metrics';
@@ -14,16 +17,10 @@ import {
     METHOD_NOT_FOUND_ERROR_CODE
 } from './constants';
 import { ForbiddenRpcError, InvalidRpcRequest, WrongArguments } from './errors';
+import { forbiddenMethod } from './generic-handlers/forbidden-method';
 import { MAX_RPC_BATCH_SIZE, MAX_RPC_METHOD_NAME_LENGTH, MAX_RPC_REQUEST_ID_LENGTH } from './json-rpc';
-import { eth_getBlockByNumber } from './methods/handlers/eth_getBlock';
-import { eth_getBlockReceipts } from './methods/handlers/eth_getBlockReceipts';
-import { eth_getLogs } from './methods/handlers/eth_getLogs';
-import { eth_getTransactionByHash } from './methods/handlers/eth_getTransactionByHash';
-import { eth_getTransactionReceipt } from './methods/handlers/eth_getTransactionReceipt';
-import { createWatchdogRpcMethodList } from './methods/watchdog-rpc-method-list';
 import { type AnyParams, anyParams } from './params-schemas';
-import { type AuthorizedRpcContext, type MethodHandler, RpcCallHandler } from './rpc-service';
-import { TargetRpcCallError } from './target-rpc';
+import { type MethodHandler, RpcCallHandler, type RpcContext } from './rpc-service';
 
 function makeContext(): AuthorizedRpcContext {
     return {
@@ -140,6 +137,37 @@ describe('RpcCallHandler default handler', () => {
     });
 });
 
+describe('RpcCallHandler params by name or none', () => {
+    const call = (method: string, params: unknown) => ({
+        jsonrpc: '2.0',
+        id: 1,
+        method,
+        ...(params === undefined ? {} : { params })
+    });
+
+    it.each([
+        ['none', undefined],
+        ['by name', { a: 1 }]
+    ])('answers an unregistered method as not found when its params came %s', async (_, params) => {
+        const rpc = new RpcCallHandler([], makeContext());
+
+        expect(await rpc.handle(call('does_not_exist', params))).toMatchObject({
+            error: { code: METHOD_NOT_FOUND_ERROR_CODE }
+        });
+    });
+
+    it.each([
+        ['none', undefined],
+        ['by name', { a: 1 }]
+    ])('refuses a forbidden method when its params came %s', async (_, params) => {
+        const rpc = new RpcCallHandler([forbiddenMethod('debug_traceCall')], makeContext());
+
+        expect(await rpc.handle(call('debug_traceCall', params))).toMatchObject({
+            error: { code: FORBIDDEN_ERROR_CODE }
+        });
+    });
+});
+
 describe('RpcCallHandler permission-denial logging', () => {
     function forbiddenHandler(): MethodHandler<AuthorizedRpcContext, AnyParams> {
         return {
@@ -225,150 +253,40 @@ describe('RpcCallHandler permission-denial logging', () => {
     });
 });
 
-describe('RpcCallHandler upstream node errors', () => {
-    const reqId = 'someid';
-    const txHash = '0x4294364950d5b9c9045e4d4ad103ac496b3138d0edca78980b52ee2bbb6ae9bb';
+describe('RpcCallHandler unexpected errors', () => {
+    const failing: MethodHandler<RpcContext, AnyParams> = {
+        name: 'eth_getLogs',
+        paramsSchema: anyParams,
+        handle: () => Promise.reject(new Error('the node refused the query'))
+    };
 
-    function setup(err: Error) {
-        const targetRpc = new TestExternalRpc();
-        targetRpc.registerSendError(reqId, err);
-        const context = { ...makeContext(), targetRpc, authorizer: new TestRpcAuthorizer() };
-        const rpc = new RpcCallHandler(
-            [
-                eth_getTransactionReceipt,
-                eth_getTransactionByHash,
-                eth_getBlockReceipts,
-                eth_getLogs,
-                eth_getBlockByNumber
-            ],
-            context
-        );
-        return { context, rpc };
+    function handlerWith(targetRpc: RpcContext['targetRpc']) {
+        return new RpcCallHandler([failing], { targetRpc, logger: pino({ level: 'silent' }) });
     }
 
-    function nodeError(method: string) {
-        return new TargetRpcCallError(method, BAD_RPC_PARAMS_ERROR_CODE, 'invalid argument', { field: 'hash' });
-    }
+    it("answers with the node client's public error when it has one", async () => {
+        const publicError = vi.fn().mockReturnValue({ code: BAD_RPC_PARAMS_ERROR_CODE, message: 'block not found' });
+        const rpc = handlerWith({ delegate: vi.fn(), publicError });
 
-    it.each([
-        ['eth_getTransactionReceipt', [txHash]],
-        ['eth_getTransactionByHash', [txHash]],
-        ['eth_getBlockReceipts', ['0x1d1551']]
-    ])('passes the node envelope through on %s', async (method, params) => {
-        const { context, rpc } = setup(nodeError(method));
-        const error = vi.spyOn(context.logger, 'error');
-        const debug = vi.spyOn(context.logger, 'debug');
-
-        const result = await rpc.handle(jsonRpcRequest(method, params, reqId));
+        const result = await rpc.handle(jsonRpcRequest('eth_getLogs', [], 3));
 
         expect(result).toEqual({
             jsonrpc: '2.0',
-            id: reqId,
-            error: { code: BAD_RPC_PARAMS_ERROR_CODE, message: 'invalid argument', data: { field: 'hash' } }
+            id: 3,
+            error: { code: BAD_RPC_PARAMS_ERROR_CODE, message: 'block not found' }
         });
-        expect(error).toHaveBeenCalled();
-        expect(debug).not.toHaveBeenCalled();
-    });
-
-    it('masks the node envelope on eth_getLogs', async () => {
-        const { context, rpc } = setup(nodeError('eth_getLogs'));
-        const error = vi.spyOn(context.logger, 'error');
-
-        const result = await rpc.handle(jsonRpcRequest('eth_getLogs', [{ fromBlock: '0x1', toBlock: '0x100' }], reqId));
-
-        expect(result).toEqual({
-            jsonrpc: '2.0',
-            id: reqId,
-            error: { code: INTERNAL_RPC_ERROR, message: 'Internal error' }
-        });
-        expect(error).toHaveBeenCalled();
-    });
-
-    const logsQuery = [{ fromBlock: '0x1', toBlock: '0x100000' }];
-
-    it.each([
-        'query exceeds max block range 100000',
-        'block not found',
-        'block `0xffffffff` not found',
-        'block `hash 0x4294364950d5b9c9045e4d4ad103ac496b3138d0edca78980b52ee2bbb6ae9bb` not found',
-        'Invalid params',
-        'log filter exceeds the limit of 1000 addresses or topics per position'
-    ])('passes "%s" through on eth_getLogs without data', async (message) => {
-        const { rpc } = setup(
-            new TargetRpcCallError('eth_getLogs', BAD_RPC_PARAMS_ERROR_CODE, message, 'invalid type: string "x"')
-        );
-
-        const result = await rpc.handle(jsonRpcRequest('eth_getLogs', logsQuery, reqId));
-
-        expect(result).toEqual({ jsonrpc: '2.0', id: reqId, error: { code: BAD_RPC_PARAMS_ERROR_CODE, message } });
-    });
-
-    it('passes an unknown block through on a block read', async () => {
-        const { rpc } = setup(
-            new TargetRpcCallError('eth_getBlockByNumber', BAD_RPC_PARAMS_ERROR_CODE, 'block `0xffffffff` not found')
-        );
-
-        const result = await rpc.handle(jsonRpcRequest('eth_getBlockByNumber', ['0xffffffff', false], reqId));
-
-        expect(result).toEqual({
-            jsonrpc: '2.0',
-            id: reqId,
-            error: { code: BAD_RPC_PARAMS_ERROR_CODE, message: 'block `0xffffffff` not found' }
-        });
-    });
-
-    it('replaces the unfiltered result count and retry range of a max-results error', async () => {
-        const { rpc } = setup(
-            new TargetRpcCallError(
-                'eth_getLogs',
-                BAD_RPC_PARAMS_ERROR_CODE,
-                'query exceeds max results 10000, retry with the range 1-4321'
-            )
-        );
-
-        const result = await rpc.handle(jsonRpcRequest('eth_getLogs', logsQuery, reqId));
-
-        expect(result).toEqual({
-            jsonrpc: '2.0',
-            id: reqId,
-            error: {
-                code: BAD_RPC_PARAMS_ERROR_CODE,
-                message: 'query returned too many results, narrow the block range'
-            }
-        });
-        expect(JSON.stringify(result)).not.toMatch(/10000|4321/);
+        expect(publicError).toHaveBeenCalledWith(new Error('the node refused the query'));
     });
 
     it.each([
-        [BAD_RPC_PARAMS_ERROR_CODE, 'insufficient funds for gas * price + value: have 5 want 7'],
-        [BAD_RPC_PARAMS_ERROR_CODE, 'block not found for 0x36615cf349d7f6344891b1e7ca7c72883f5dc049'],
-        [
-            BAD_RPC_PARAMS_ERROR_CODE,
-            'query exceeds max block range 100000, account 0x36615cf349d7f6344891b1e7ca7c72883f5dc049'
-        ],
-        [BAD_RPC_PARAMS_ERROR_CODE, 'block `0x36615cf349d7f6344891b1e7ca7c72883f5dc049` not found'],
-        [INTERNAL_RPC_ERROR, 'block not found'],
-        [INTERNAL_RPC_ERROR, 'block 7 not found']
-    ])('masks %i "%s" as an internal error', async (code, message) => {
-        const { rpc } = setup(new TargetRpcCallError('eth_getLogs', code, message));
-
-        const result = await rpc.handle(jsonRpcRequest('eth_getLogs', logsQuery, reqId));
+        ['has no public error for it', { delegate: vi.fn(), publicError: () => undefined }],
+        ['cannot tell', { delegate: vi.fn() }]
+    ])('masks the error when the node client %s', async (_, targetRpc) => {
+        const result = await handlerWith(targetRpc).handle(jsonRpcRequest('eth_getLogs', [], 4));
 
         expect(result).toEqual({
             jsonrpc: '2.0',
-            id: reqId,
-            error: { code: INTERNAL_RPC_ERROR, message: 'Internal error' }
-        });
-    });
-
-    it('still returns -32603 when the transport fails', async () => {
-        const { rpc } = setup(new Error('error calling target rpc: "eth_getTransactionReceipt"'));
-
-        const result = await rpc.handle(jsonRpcRequest('eth_getTransactionReceipt', [txHash], reqId));
-
-        expect(result).toEqual({
-            jsonrpc: '2.0',
-            id: reqId,
+            id: 4,
             error: { code: INTERNAL_RPC_ERROR, message: 'Internal error' }
         });
     });
@@ -440,7 +358,7 @@ describe('RpcCallHandler metric label cardinality', () => {
             targetRpc: { delegate } as never,
             authorizer: { hasFullSequencerAccess: async () => true } as never
         };
-        const rpc = RpcCallHandler.forFullAccess(context);
+        const rpc = fullAccessHandlers(context);
 
         await rpc.handle(jsonRpcRequest('made_up_method', ['0x1']));
 
@@ -455,7 +373,7 @@ describe('RpcCallHandler metric label cardinality', () => {
             authorizer: { hasFullSequencerAccess: async () => false } as never,
             rpcObserver: { recordDenial, flush: async () => {} } as never
         };
-        const rpc = RpcCallHandler.forFullAccess(context);
+        const rpc = fullAccessHandlers(context);
 
         const result = await rpc.handle(jsonRpcRequest('made_up_method', []));
 
@@ -491,7 +409,7 @@ describe('RpcCallHandler metric label cardinality', () => {
     });
 });
 
-describe('RpcCallHandler.forWatchdog', () => {
+describe('watchdogHandlers', () => {
     const stranger = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
     it('answers exactly the methods in the watchdog grant', () => {
@@ -501,7 +419,7 @@ describe('RpcCallHandler.forWatchdog', () => {
     });
 
     it('refuses any other method', async () => {
-        const rpc = RpcCallHandler.forWatchdog(makeContext(), []);
+        const rpc = watchdogHandlers(makeContext(), []);
 
         expect(await rpc.handle(jsonRpcRequest('eth_feeHistory', []))).toMatchObject({
             error: { code: FORBIDDEN_ERROR_CODE }
@@ -519,10 +437,7 @@ describe('RpcCallHandler.forWatchdog', () => {
             maxPriorityFeePerGas: 1n
         });
         const checkAddressOwnership = vi.fn().mockResolvedValue(false);
-        const rpc = RpcCallHandler.forWatchdog(
-            { ...makeContext(), authorizer: { checkAddressOwnership } as never },
-            []
-        );
+        const rpc = watchdogHandlers({ ...makeContext(), authorizer: { checkAddressOwnership } as never }, []);
 
         expect(await rpc.handle(jsonRpcRequest('eth_sendRawTransaction', [raw]))).toMatchObject({
             error: { code: FORBIDDEN_ERROR_CODE }

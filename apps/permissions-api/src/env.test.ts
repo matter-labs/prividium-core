@@ -815,7 +815,6 @@ describe('USER_IDLE_TIMEOUT_SECONDS validation (via loadEnv)', () => {
         BLOCK_EXPLORER_REDIRECT_URLS: 'http://localhost:3001/callback',
         WALLETS_API_ENABLED: 'false',
         FAUCET_ENABLED: 'false',
-        BUNDLER_ENABLED: 'false',
         THE_GRAPH_API_ENABLED: 'false',
         SENTRY_DSN: ''
     };

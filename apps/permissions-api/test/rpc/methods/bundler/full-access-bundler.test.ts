@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import type { AuthorizedRpcContext } from '#rpc/rpc-service';
-import { RpcCallHandler } from '#rpc/rpc-service';
+import type { AuthorizedRpcContext } from '#chains/evm/rpc/contexts';
+import { fullAccessHandlers } from '#chains/evm/rpc/handler-sets';
 import { TestExternalRpc } from '#test/rpc/test-external-rpc';
 import { TestRpcAuthorizer } from '#test/rpc/test-rpc-authorizer';
 
@@ -23,7 +23,7 @@ describe('full-access bundler routing', () => {
     test('bundler methods are delegated to bundlerRpc, not targetRpc', async () => {
         const bundlerRpc = new TestExternalRpc();
         const context = createFullAccessContext({ bundlerRpc });
-        const handler = RpcCallHandler.forFullAccess(context);
+        const handler = fullAccessHandlers(context);
 
         bundlerRpc.registerDelegate('1', {
             jsonrpc: '2.0',
@@ -55,7 +55,7 @@ describe('full-access bundler routing', () => {
 
     test('bundler methods return Method not found when bundler is disabled', async () => {
         const context = createFullAccessContext({ bundlerRpc: null });
-        const handler = RpcCallHandler.forFullAccess(context);
+        const handler = fullAccessHandlers(context);
 
         const result = await handler.handle({
             jsonrpc: '2.0',
