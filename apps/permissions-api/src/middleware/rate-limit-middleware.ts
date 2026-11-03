@@ -97,6 +97,9 @@ export function actorKeyGenerator(req: FastifyRequest): string {
             }
             case 'm2m_app':
                 return `m2m:${req.auth.currentApiKeyId()}`;
+            case 'tenant':
+            case 'service':
+                return `${req.auth.type}:${req.auth.actorId()}`;
             default:
                 return defaultKey();
         }

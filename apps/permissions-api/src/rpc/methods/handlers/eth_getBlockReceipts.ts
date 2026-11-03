@@ -8,6 +8,7 @@ import {
 } from '#rpc/methods/generic-handlers/filter-associated-transactions';
 import { type AnyParams, anyParams } from '#rpc/params-schemas';
 import type { AuthorizedRpcContext, MethodHandler } from '#rpc/rpc-service';
+import { waitForAll } from '#rpc/wait-for-all';
 import { TransactionReceiptSchema } from './eth_getTransactionReceipt';
 
 export const BlockReceiptsSchema = z.array(TransactionReceiptSchema.unwrap()); // Schema is nullable so we need to unwrap it
@@ -20,7 +21,7 @@ export const eth_getBlockReceipts: MethodHandler<AuthorizedRpcContext, AnyParams
     async handle(context, method, params, id): Promise<JsonRpcResponse> {
         await context.authorizer.assertCanFilterTransactions();
 
-        const [hasFullRead, blockReceipts] = await Promise.all([
+        const [hasFullRead, blockReceipts] = await waitForAll([
             context.authorizer.hasFullReadAccess(),
             forwardFilteredReadNodeError(() =>
                 context.targetRpc.send(id, method, params, BlockReceiptsSchema.nullable())

@@ -38,6 +38,7 @@ import {
     userKeyGenerator
 } from './middleware/rate-limit-middleware';
 import { registerRequestContextMiddleware } from './middleware/request-context';
+import { registerRpcLimits } from './middleware/rpc-limits';
 import { SessionsAuthValidator } from './middleware/sessions-auth';
 import { userAccessControlValidator } from './middleware/user-access-control';
 import { CORE_PERMISSION_CATALOG, type PermissionCatalog } from './permissions/permission-catalog';
@@ -92,6 +93,7 @@ import { usersRoutes } from './routes/users-routes';
 import { walletActionsRoutes } from './routes/wallet-actions-routes';
 import { walletRoutes } from './routes/wallet-token-routes';
 import { webauthnUserRoutes } from './routes/webauthn-routes';
+import { type RpcLimitsConfig, rpcLimitsConfigSchema } from './rpc/limits-config';
 import type { DispatcherConfig } from './rpc/methods/dispatchers';
 import type { AuthorizerFactory } from './rpc/permissions/authorizer';
 import { type ExternalRpc, TargetRpc } from './rpc/target-rpc';
@@ -320,6 +322,7 @@ export interface AppConfig {
     brandName: string;
     version: string;
     rateLimit?: RateLimitConfig;
+    rpcLimits?: Partial<RpcLimitsConfig>;
     /** Whether the policy listener (`/admit` + `/judge`) is mounted. Drives
      * full-sequencer-access eth_call's rewrite-to-debug_traceCall: when
      * disabled, eth_call forwards as-is (pre-policy-feature behavior). */
@@ -333,6 +336,7 @@ export interface AppConfig {
 }
 
 export async function buildApp(db: DB, config: AppConfig) {
+    const rpcLimits = rpcLimitsConfigSchema.parse(config.rpcLimits ?? {});
     const { chain } = config;
     selectChain(chain);
     const app = buildFastify({ logger: config.logger, trustXForwardedFor: config.trustXForwardedFor });
@@ -899,15 +903,10 @@ export async function buildApp(db: DB, config: AppConfig) {
                 ]
             })
         );
-        if (config.rateLimit) {
-            registerGlobalRateLimit(app, config.rateLimit, {
-                max: actorMax(config.rateLimit),
-                keyGenerator: actorKeyGenerator,
-                hook: 'preHandler'
-            });
-        }
+        await registerRpcLimits(app, config.rateLimit, rpcLimits);
         app.register(rpcRoutes, {
             prefix: '/rpc',
+            maxBatchSize: rpcLimits.maxBatchSize,
             targetRpcUrl: config.targetRpcUrl,
             targetChainType,
             methodAuthService: authorizationService,

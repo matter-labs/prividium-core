@@ -125,12 +125,11 @@ const rpcResponseSchema = z.object({
 
 export const responseOrBatch = z.union([rpcResponseSchema, rpcResponseSchema.array()]);
 
-// Rate limiting is per request, so batch items are otherwise unmetered. 1000 matches geth's default.
-export const MAX_RPC_BATCH_SIZE = 1000;
+export const MAX_RPC_BATCH_SIZE = 20;
 
 // An O(1) gate to run before any per-item work: validating an unbounded array costs time and heap per item.
-export function assertBatchWithinLimit(body: unknown): void {
-    if (Array.isArray(body) && body.length > MAX_RPC_BATCH_SIZE) {
-        throw new InvalidRpcRequest(`Batch too large: at most ${MAX_RPC_BATCH_SIZE} requests per batch`);
+export function assertBatchWithinLimit(body: unknown, maxBatchSize = MAX_RPC_BATCH_SIZE): void {
+    if (Array.isArray(body) && body.length > maxBatchSize) {
+        throw new InvalidRpcRequest(`Batch too large: at most ${maxBatchSize} requests per batch`);
     }
 }

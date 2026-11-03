@@ -11,6 +11,7 @@ import type { PinoLogger } from '#utils/logger';
 export type RpcTransportRequest = Omit<FastifyRequest, 'log'> & { log: PinoLogger };
 
 type RpcTransportOptions = {
+    maxBatchSize?: number;
     path: string;
     role: string;
     preHandler: preHandlerHookHandler | preHandlerHookHandler[];
@@ -39,7 +40,7 @@ export function rpcTransport(app: FastifyServer, options: RpcTransportOptions): 
 
     app.addHook('preValidation', async (request) => {
         request.setDecorator('rpcRequestId', null);
-        assertBatchWithinLimit(request.body);
+        assertBatchWithinLimit(request.body, options.maxBatchSize);
         const parsed = requestOrBatch.safeParse(request.body);
         if (!parsed.success) {
             throw new InvalidRpcRequest('Bad rpc request');

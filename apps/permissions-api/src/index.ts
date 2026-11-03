@@ -21,6 +21,7 @@ import { runMigrations } from './db/migrate';
 import { loadEnv } from './env';
 import { findAuthorizerConflict } from './feature-host/feature-conflicts';
 import { PermissionCatalog } from './permissions/permission-catalog';
+import { rpcLimitsConfigSchema } from './rpc/limits-config';
 import type { AuthorizerFactory } from './rpc/permissions/authorizer';
 import { setUpstreamRequestTimeout } from './rpc/target-rpc';
 import { prepareDatabase } from './services/prepare-database';
@@ -136,6 +137,12 @@ async function withMigrationLock(pool: Pool, run: () => Promise<void>): Promise<
 }
 
 export async function start(features: ServiceFeatures = {}) {
+    const rpcLimits = rpcLimitsConfigSchema.parse({
+        maxBatchSize: env.RPC_MAX_BATCH_SIZE,
+        maxConcurrentPerActor: env.RPC_MAX_CONCURRENT_PER_ACTOR,
+        maxConcurrentTotal: env.RPC_MAX_CONCURRENT_TOTAL,
+        reservedConcurrentTrusted: env.RPC_RESERVED_CONCURRENT_TRUSTED
+    });
     const authorizerConflict = findAuthorizerConflict(features, env);
     if (authorizerConflict !== undefined) {
         throw new Error(authorizerConflict);
@@ -292,6 +299,7 @@ export async function start(features: ServiceFeatures = {}) {
         brandName: env.BRAND_NAME,
         version: env.VERSION ?? 'local',
         policyEnabled: env.POLICY_PORT !== undefined,
+        rpcLimits,
         rateLimit: {
             enabled: env.RATE_LIMIT_ENABLED,
             ip: { max: env.RATE_LIMIT_IP_MAX },

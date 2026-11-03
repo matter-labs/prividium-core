@@ -25,11 +25,8 @@ export const eth_getUserOperationByHash: MethodHandler<AuthorizedRpcContext, typ
         // 0. Ensure bundler is enabled
         isBundlerContext(context);
 
-        // 1. Fetch UserOperation and associated addresses in parallel
-        const [associatedAddresses, userOpResult] = await Promise.all([
-            context.authorizer.associatedAddresses(),
-            context.bundlerRpc.send(id, method, params, UserOperationByHashResponseSchema)
-        ]);
+        const associatedAddresses = await context.authorizer.associatedAddresses();
+        const userOpResult = await context.bundlerRpc.send(id, method, params, UserOperationByHashResponseSchema);
 
         // 2. If not found, return null
         if (!userOpResult) {

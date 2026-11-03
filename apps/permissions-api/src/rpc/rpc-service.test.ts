@@ -422,7 +422,11 @@ describe('RpcCallHandler metric label cardinality', () => {
         const unknownBefore = await unknownNotFoundCounted();
         const names = Array.from({ length: 50 }, (_, i) => `made_up_${i}_${Date.now()}`);
 
-        await rpc.handle(names.map((method, i) => jsonRpcRequest(method, [], i)));
+        for (let offset = 0; offset < names.length; offset += MAX_RPC_BATCH_SIZE) {
+            await rpc.handle(
+                names.slice(offset, offset + MAX_RPC_BATCH_SIZE).map((method, i) => jsonRpcRequest(method, [], i))
+            );
+        }
 
         const added = [...(await methodLabels())].filter((label) => !labelsBefore.has(label));
         expect(added.filter((label) => label !== 'unknown')).toEqual([]);

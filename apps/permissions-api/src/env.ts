@@ -234,6 +234,10 @@ export const loadEnv = () =>
             API_KEY_MAX_EXPIRATION_SECONDS: z.coerce.number().default(365 * 24 * 60 * 60), // 1 year
 
             // Rate limiting
+            RPC_MAX_BATCH_SIZE: z.coerce.number().int().positive().optional(),
+            RPC_MAX_CONCURRENT_PER_ACTOR: z.coerce.number().int().positive().optional(),
+            RPC_MAX_CONCURRENT_TOTAL: z.coerce.number().int().positive().optional(),
+            RPC_RESERVED_CONCURRENT_TRUSTED: z.coerce.number().int().nonnegative().optional(),
             RATE_LIMIT_ENABLED: booleanFromString.default(true),
             RATE_LIMIT_IP_MAX: z.coerce.number().int().positive().default(5000),
             RATE_LIMIT_AUTH_MAX: z.coerce.number().default(100),

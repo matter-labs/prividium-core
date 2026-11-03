@@ -199,6 +199,43 @@ describe('loadEnv', () => {
         expect(() => loadEnv()).toThrow();
     });
 
+    it('leaves absent RPC limits unset so the shared limits schema supplies defaults', () => {
+        delete process.env.RPC_MAX_BATCH_SIZE;
+        delete process.env.RPC_MAX_CONCURRENT_PER_ACTOR;
+        delete process.env.RPC_MAX_CONCURRENT_TOTAL;
+        delete process.env.RPC_RESERVED_CONCURRENT_TRUSTED;
+
+        const env = loadEnv();
+        expect(env.RPC_MAX_BATCH_SIZE).toBeUndefined();
+        expect(env.RPC_MAX_CONCURRENT_PER_ACTOR).toBeUndefined();
+        expect(env.RPC_MAX_CONCURRENT_TOTAL).toBeUndefined();
+        expect(env.RPC_RESERVED_CONCURRENT_TRUSTED).toBeUndefined();
+    });
+
+    it('coerces explicit RPC limits, including a disabled trusted reservation', () => {
+        process.env.RPC_MAX_BATCH_SIZE = '100';
+        process.env.RPC_MAX_CONCURRENT_PER_ACTOR = '100';
+        process.env.RPC_MAX_CONCURRENT_TOTAL = '2000';
+        process.env.RPC_RESERVED_CONCURRENT_TRUSTED = '0';
+
+        expect(loadEnv()).toMatchObject({
+            RPC_MAX_BATCH_SIZE: 100,
+            RPC_MAX_CONCURRENT_PER_ACTOR: 100,
+            RPC_MAX_CONCURRENT_TOTAL: 2000,
+            RPC_RESERVED_CONCURRENT_TRUSTED: 0
+        });
+    });
+
+    it.each([
+        ['RPC_MAX_BATCH_SIZE', '0'],
+        ['RPC_MAX_CONCURRENT_PER_ACTOR', '1.5'],
+        ['RPC_MAX_CONCURRENT_TOTAL', 'invalid'],
+        ['RPC_RESERVED_CONCURRENT_TRUSTED', '-1']
+    ])('rejects invalid %s values', (key, value) => {
+        process.env[key] = value;
+        expect(() => loadEnv()).toThrow();
+    });
+
     it('requires SIWE_HMAC_SECRET for wallet association when crypto_native is off', () => {
         process.env.AUTH_METHODS = 'oidc';
         delete process.env.SIWE_HMAC_SECRET;

@@ -24,11 +24,8 @@ export const eth_getUserOperationReceipt: MethodHandler<AuthorizedRpcContext, ty
         // 0. Ensure bundler is enabled
         isBundlerContext(context);
 
-        // 1. Fetch UserOperation receipt and associated addresses in parallel
-        const [associatedAddresses, receipt] = await Promise.all([
-            context.authorizer.associatedAddresses(),
-            context.bundlerRpc.send(id, method, params, UserOperationReceiptResponseSchema)
-        ]);
+        const associatedAddresses = await context.authorizer.associatedAddresses();
+        const receipt = await context.bundlerRpc.send(id, method, params, UserOperationReceiptResponseSchema);
 
         // 2. If not found, return null
         if (!receipt) {

@@ -25,6 +25,7 @@ import { rpcMetrics } from './rpc-metrics';
 import { rpcTransport } from './rpc-transport';
 
 type RpcRoutesOptions = {
+    maxBatchSize?: number;
     targetRpcUrl: string;
     targetChainType: TargetChainType;
     methodAuthService: MethodAuthorizer;
@@ -42,10 +43,18 @@ type RpcRoutesOptions = {
     authorizerFor?: AuthorizerFactory;
 };
 
-type ServiceRpcRoutesOptions = Pick<RpcRoutesOptions, 'sessionAuthValidator' | 'targetRpcUrl' | 'targetChainType'>;
+type ServiceRpcRoutesOptions = Pick<
+    RpcRoutesOptions,
+    'sessionAuthValidator' | 'targetRpcUrl' | 'targetChainType' | 'maxBatchSize'
+>;
 type WalletRpcRoutesOptions = Pick<
     RpcRoutesOptions,
-    'methodAuthService' | 'targetRpcUrl' | 'targetChainType' | 'transactionClassifier' | 'rpcObserverFor'
+    | 'methodAuthService'
+    | 'targetRpcUrl'
+    | 'targetChainType'
+    | 'transactionClassifier'
+    | 'rpcObserverFor'
+    | 'maxBatchSize'
 >;
 
 const tokenParamSchema = z.object({
@@ -68,6 +77,7 @@ function actorOrganizationId(request: FastifyRequest): string | null {
 
 export function rpcRoutes(app: FastifyServer, options: RpcRoutesOptions): void {
     app.register(regularRpcRoutes, {
+        maxBatchSize: options.maxBatchSize,
         preHandler: options.sessionAuthValidator.buildSyncHook({
             targets: [
                 { type: 'user', requiredRoles: [] },
@@ -128,6 +138,7 @@ export function rpcRoutes(app: FastifyServer, options: RpcRoutesOptions): void {
 
     app.register(serviceRpcRoutes, {
         prefix: '/service',
+        maxBatchSize: options.maxBatchSize,
         sessionAuthValidator: options.sessionAuthValidator,
         targetRpcUrl: options.targetRpcUrl,
         targetChainType: options.targetChainType
@@ -136,6 +147,7 @@ export function rpcRoutes(app: FastifyServer, options: RpcRoutesOptions): void {
     if (options.walletRpcEnabled) {
         app.register(walletRpcRoutes, {
             prefix: '/wallet',
+            maxBatchSize: options.maxBatchSize,
             methodAuthService: options.methodAuthService,
             targetRpcUrl: options.targetRpcUrl,
             targetChainType: options.targetChainType,
@@ -150,6 +162,7 @@ export function serviceRpcRoutes(app: FastifyServer, options: ServiceRpcRoutesOp
     app.register(rpcTransport, {
         path: '/',
         role: 'service-rpc',
+        maxBatchSize: options.maxBatchSize,
         preHandler: [
             options.sessionAuthValidator.buildSyncHook({
                 targets: [{ type: 'service' }]
@@ -158,6 +171,7 @@ export function serviceRpcRoutes(app: FastifyServer, options: ServiceRpcRoutesOp
         cors: false,
         execute: async (request) => {
             const handler = new RpcCallHandler<ServiceContext>(serviceHandlers, {
+                maxBatchSize: options.maxBatchSize,
                 targetRpc: new TargetRpc(options.targetRpcUrl, options.targetChainType),
                 logger: request.log.child({ role: 'service-rpc', actor: actorLogContext(request) }),
                 serviceAuthorizer: new ServiceAuthorizer(request.auth),
@@ -174,6 +188,7 @@ export function walletRpcRoutes(app: FastifyServer, options: WalletRpcRoutesOpti
     app.register(rpcTransport, {
         path: '/:token',
         role: 'wallet-rpc',
+        maxBatchSize: options.maxBatchSize,
         preHandler: [],
         cors: {
             origin: '*',
@@ -190,6 +205,7 @@ export function walletRpcRoutes(app: FastifyServer, options: WalletRpcRoutesOpti
             if (!user) throw new UnauthorizedRpcError('Invalid wallet RPC token');
 
             const handler = new RpcCallHandler<WalletContext>(walletHandlers, {
+                maxBatchSize: options.maxBatchSize,
                 targetRpc: new TargetRpc(options.targetRpcUrl, options.targetChainType),
                 logger: request.log.child({
                     role: 'wallet-rpc',

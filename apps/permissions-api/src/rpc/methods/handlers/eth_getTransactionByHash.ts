@@ -6,6 +6,7 @@ import { response } from '#rpc/json-rpc';
 import { filterTransactionAndReceipt } from '#rpc/methods/generic-handlers/filter-associated-transactions';
 import { type AnyParams, anyParams } from '#rpc/params-schemas';
 import type { AuthorizedRpcContext, MethodHandler } from '#rpc/rpc-service';
+import { waitForAll } from '#rpc/wait-for-all';
 import { addressSchema } from '#utils/schemas/address';
 import { hexSchema } from '#utils/schemas/hex-schema';
 import { TransactionReceiptSchema } from './eth_getTransactionReceipt';
@@ -24,10 +25,12 @@ export const eth_getTransactionByHash: MethodHandler<AuthorizedRpcContext, AnyPa
     name: 'eth_getTransactionByHash',
     paramsSchema: anyParams,
     async handle(context, method, params, id): Promise<JsonRpcResponse> {
-        const [hasFullRead, hasRpcMethodPermission, associatedAddresses, transaction, receipt] = await Promise.all([
+        const [hasFullRead, hasRpcMethodPermission, associatedAddresses] = await Promise.all([
             context.authorizer.hasFullReadAccess(),
             context.authorizer.hasRpcMethodPermission(method),
-            context.authorizer.associatedAddresses(),
+            context.authorizer.associatedAddresses()
+        ]);
+        const [transaction, receipt] = await waitForAll([
             forwardFilteredReadNodeError(() => context.targetRpc.send(id, method, params, TransactionResponseSchema)),
             forwardFilteredReadNodeError(() =>
                 context.targetRpc.send(`${id}_receipt`, 'eth_getTransactionReceipt', params, TransactionReceiptSchema)

@@ -5,6 +5,7 @@ import { type JSONLike, type JsonRpcResponse, response } from '#rpc/json-rpc';
 import type { Authorizer } from '#rpc/permissions/index';
 import type { AuthorizedRpcContext, MethodHandler } from '#rpc/rpc-service';
 import type { ExternalRpc } from '#rpc/target-rpc';
+import { waitForAll } from '#rpc/wait-for-all';
 import { addressSchema } from '#utils/schemas/address';
 
 const addressInFirstElementSchema = z.tuple([addressSchema], z.unknown());
@@ -49,7 +50,7 @@ async function isNextContractAddressForCurrentUser(
     id: string | number
 ) {
     const allAddresses = await authorizer.associatedAddresses();
-    return Promise.all(
+    return waitForAll(
         allAddresses.all().map(async (addr) => {
             const addrNonce = await targetRpc.nonceFor(addr, `${id}_getNonce_${addr}`);
             const futureContractAddress = getContractAddress({
@@ -112,7 +113,7 @@ export function checkAddressOrContractOwnership(
             }
 
             const [addressBelongs, isContractDeployedByTheUser, orgVisible, isDeploymentForUserAddress] =
-                await Promise.all([
+                await waitForAll([
                     context.authorizer.checkAddressOwnership(targetAddress),
                     context.authorizer.checkContractAuthorship(targetAddress),
                     context.authorizer.hasOrgVisibilityOver(targetAddress, true),

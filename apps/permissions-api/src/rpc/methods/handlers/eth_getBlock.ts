@@ -9,6 +9,7 @@ import {
     participantAddresses
 } from '#rpc/methods/generic-handlers/filter-associated-transactions';
 import type { AuthorizedRpcContext, MethodHandler } from '#rpc/rpc-service';
+import { waitForAll } from '#rpc/wait-for-all';
 import { blockTagSchema } from '#utils/schemas/block-tag';
 import { hexSchema } from '#utils/schemas/hex-schema';
 import { BlockReceiptsSchema, type GetBlockReceiptsResponse } from './eth_getBlockReceipts';
@@ -90,7 +91,7 @@ async function fetchBlockAndFilterTransactions(
 const filterBlock = async (context: AuthorizedRpcContext, method: string, params: unknown[], id: number | string) => {
     await context.authorizer.assertCanFilterTransactions();
 
-    const [hasFullRead, hasRpcMethodPermission, block] = await Promise.all([
+    const [hasFullRead, hasRpcMethodPermission, block] = await waitForAll([
         context.authorizer.hasFullReadAccess(),
         context.authorizer.hasRpcMethodPermission(method),
         context.targetRpc.send(id, method, params, responseSchema.nullable())
@@ -124,7 +125,7 @@ const filterPendingBlock = async (
 
     await context.authorizer.assertCanFilterTransactions();
 
-    const [hasFullRead, hasRpcMethodPermission, block] = await Promise.all([
+    const [hasFullRead, hasRpcMethodPermission, block] = await waitForAll([
         context.authorizer.hasFullReadAccess(),
         context.authorizer.hasRpcMethodPermission(method),
         context.targetRpc.send(id, method, [blockTag, true], fullBlockSchema.nullable())
@@ -190,7 +191,7 @@ export const eth_getBlockTransactionCountByNumber: MethodHandler<
     ): Promise<JsonRpcResponse> {
         await context.authorizer.assertCanFilterTransactions();
 
-        const [hasFullRead, block] = await Promise.all([
+        const [hasFullRead, block] = await waitForAll([
             context.authorizer.hasFullReadAccess(),
             context.targetRpc.send(
                 `${id}_getBlockByNumber`,
@@ -240,7 +241,7 @@ export const eth_getBlockTransactionCountByHash: MethodHandler<
     ): Promise<JsonRpcResponse> {
         await context.authorizer.assertCanFilterTransactions();
 
-        const [hasFullRead, block] = await Promise.all([
+        const [hasFullRead, block] = await waitForAll([
             context.authorizer.hasFullReadAccess(),
             context.targetRpc.send(
                 `${id}_getBlockByHash`,

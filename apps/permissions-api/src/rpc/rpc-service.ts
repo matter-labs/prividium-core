@@ -30,6 +30,7 @@ import type { Authorizer, WalletAuthorizer } from './permissions';
 import type { ServiceAuthorizer } from './permissions/service-authorizer';
 import { publicNodeError } from './public-node-error';
 import { type ExternalRpc, TargetRpcCallError } from './target-rpc';
+import { waitForAll } from './wait-for-all';
 
 export const rpcReqSchema = z.object({
     id: rpcRequestIdSchema,
@@ -45,6 +46,7 @@ export type DeploymentHooks = {
 };
 
 export type BaseContext = {
+    maxBatchSize?: number;
     targetRpc: ExternalRpc;
     bundlerRpc: ExternalRpc | null;
     dispatcherConfig?: DispatcherConfig;
@@ -106,8 +108,8 @@ export class RpcCallHandler<Ctx extends BaseContext> {
             if (rawBody.length === 0) {
                 throw new InvalidRpcRequest();
             }
-            assertBatchWithinLimit(rawBody);
-            const responses = await Promise.all(rawBody.map(async (item) => this.handleSingleRequest(item)));
+            assertBatchWithinLimit(rawBody, this.context.maxBatchSize);
+            const responses = await waitForAll(rawBody.map(async (item) => this.handleSingleRequest(item)));
             await this.context.rpcObserver?.flush();
             return responses;
         }

@@ -29,12 +29,14 @@ export const eth_getTransactionReceipt: MethodHandler<AuthorizedRpcContext, AnyP
     name: 'eth_getTransactionReceipt',
     paramsSchema: anyParams,
     async handle(context, method, params, id): Promise<JsonRpcResponse> {
-        const [hasFullRead, hasRpcMethodPermission, associatedAddresses, receipt] = await Promise.all([
+        const [hasFullRead, hasRpcMethodPermission, associatedAddresses] = await Promise.all([
             context.authorizer.hasFullReadAccess(),
             context.authorizer.hasRpcMethodPermission(method),
-            context.authorizer.associatedAddresses(),
-            forwardFilteredReadNodeError(() => context.targetRpc.send(id, method, params, TransactionReceiptSchema))
+            context.authorizer.associatedAddresses()
         ]);
+        const receipt = await forwardFilteredReadNodeError(() =>
+            context.targetRpc.send(id, method, params, TransactionReceiptSchema)
+        );
 
         const orgVisibleAddresses = [receipt?.to, receipt?.from].filter((a): a is Address => !!a);
         const visibleByOrgPermissions = await Promise.all(

@@ -180,6 +180,13 @@ describe('rate-limit-middleware', () => {
     });
 
     describe('actorKeyGenerator', () => {
+        it.each(['tenant', 'service'])('keys %s callers separately on the same IP', (type) => {
+            const request = (id: string) =>
+                ({ ip: '192.0.2.1', auth: { type, actorId: () => id } }) as unknown as FastifyRequest;
+            expect(actorKeyGenerator(request('a'))).toBe(`${type}:a`);
+            expect(actorKeyGenerator(request('b'))).toBe(`${type}:b`);
+        });
+
         it('should return user-based key for user auth type', () => {
             const mockReq = {
                 ip: '192.168.1.1',

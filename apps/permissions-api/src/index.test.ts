@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import type { DatabaseCredentials } from '@repo/api-kit';
 import { parse } from 'dotenv';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -27,6 +29,29 @@ describe('start: database credentials', () => {
     afterAll(() => {
         process.env = ORIGINAL_ENV;
     });
+
+    it('rejects invalid RPC limits before resolving database credentials', async () => {
+        await expect(
+            promisify(execFile)(
+                process.execPath,
+                [
+                    '--import',
+                    'tsx',
+                    '--input-type=module',
+                    '--eval',
+                    "import { bootFromCli } from './src/index.ts'; bootFromCli();"
+                ],
+                {
+                    cwd: fileURLToPath(new URL('..', import.meta.url)),
+                    env: { ...process.env, RPC_MAX_BATCH_SIZE: '100', RPC_MAX_CONCURRENT_PER_ACTOR: '20' },
+                    timeout: 30_000
+                }
+            )
+        ).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringContaining('RPC_MAX_BATCH_SIZE must not exceed RPC_MAX_CONCURRENT_PER_ACTOR')
+        });
+    }, 40_000);
 
     it('refuses a DATABASE_AUTH mode no supplied provider claims, naming it', async () => {
         await expect(start({})).rejects.toThrow('DATABASE_AUTH=iam-token is not a mode this build supports');

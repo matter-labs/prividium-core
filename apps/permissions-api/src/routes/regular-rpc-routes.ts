@@ -11,6 +11,7 @@ export type RegularRpcContext = Pick<AuthorizedRpcContext, 'targetRpc' | 'author
     Partial<Omit<AuthorizedRpcContext, 'logger' | 'targetRpc' | 'authorizer'>>;
 
 export type RegularRpcRoutesOptions = {
+    maxBatchSize?: number;
     preHandler: preHandlerHookHandler | [preHandlerHookHandler, ...preHandlerHookHandler[]];
     buildContext: (request: RpcTransportRequest) => RegularRpcContext | Promise<RegularRpcContext>;
     publicCodeAddresses: Address[];
@@ -22,6 +23,7 @@ export function regularRpcRoutes(app: FastifyServer, options: RegularRpcRoutesOp
     app.register(rpcTransport, {
         path: '/',
         role: 'rpc',
+        maxBatchSize: options.maxBatchSize,
         preHandler: options.preHandler,
         allowApplicationSession: true,
         allowRpcSession: true,
@@ -36,6 +38,7 @@ export function regularRpcRoutes(app: FastifyServer, options: RegularRpcRoutesOp
             // present-but-undefined value the handlers' guards would let through.
             const context: AuthorizedRpcContext = {
                 ...supplied,
+                maxBatchSize: options.maxBatchSize,
                 bundlerRpc: supplied.bundlerRpc ?? null,
                 deployment: supplied.deployment ?? null,
                 policyEnabled: supplied.policyEnabled ?? false,
