@@ -294,6 +294,7 @@ export async function start(features: ServiceFeatures = {}) {
         policyEnabled: env.POLICY_PORT !== undefined,
         rateLimit: {
             enabled: env.RATE_LIMIT_ENABLED,
+            ip: { max: env.RATE_LIMIT_IP_MAX },
             auth: { max: env.RATE_LIMIT_AUTH_MAX },
             public: { max: env.RATE_LIMIT_PUBLIC_MAX },
             user: { max: env.RATE_LIMIT_USER_MAX },

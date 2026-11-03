@@ -83,6 +83,18 @@ describe('loadEnv', () => {
         expect(env.CHAIN_NAME).toBe(EXAMPLE_ENV.CHAIN_NAME);
     });
 
+    it('defaults the pre-authentication IP limit to 5000 and accepts an override', () => {
+        delete process.env.RATE_LIMIT_IP_MAX;
+        expect(loadEnv().RATE_LIMIT_IP_MAX).toBe(5000);
+        process.env.RATE_LIMIT_IP_MAX = '10000';
+        expect(loadEnv().RATE_LIMIT_IP_MAX).toBe(10000);
+    });
+
+    it.each(['0', '-1', '1.5', 'invalid'])('rejects invalid pre-authentication IP limit %s', (value) => {
+        process.env.RATE_LIMIT_IP_MAX = value;
+        expect(() => loadEnv()).toThrow();
+    });
+
     it.each(WELL_KNOWN_REQUIRED)('throws when required well-known var %s is missing', (key) => {
         delete process.env[key];
         expect(() => loadEnv()).toThrow();

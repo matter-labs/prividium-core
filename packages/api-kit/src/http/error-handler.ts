@@ -82,6 +82,15 @@ export function createErrorHandler({ serviceName }: ErrorHandlerOptions): ErrorH
             return replyWithError(reply, postgresError);
         }
 
+        if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
+            request.log.debug({ code: error.code, statusCode: error.statusCode }, 'Invalid request');
+            return replyWithError(reply, {
+                status: error.statusCode,
+                code: error.code ?? 'INVALID_REQUEST',
+                message: error.message
+            });
+        }
+
         // Log unexpected errors (500 internal server errors)
         request.log.error({ err: error, url: request.raw.url, method: request.raw.method }, 'Unhandled route error');
 

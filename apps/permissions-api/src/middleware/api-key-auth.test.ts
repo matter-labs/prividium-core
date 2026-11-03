@@ -3,7 +3,7 @@ import { asc } from 'drizzle-orm';
 import Fastify from 'fastify';
 import pino from 'pino';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
-import { beforeEach, describe, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, vi } from 'vitest';
 import { Repositories } from '#db/index';
 import { apiKeysTable, auditLogsTable, m2mApplicationsTable, TargetTypes, tenantsTable } from '#db/schema';
 import { ApiKeysRepository } from '#repositories/api-keys-repository';
@@ -939,6 +939,124 @@ describe('ApiKeyAuthValidator', () => {
     });
 
     describe('audit logging', () => {
+        afterEach(() => vi.restoreAllMocks());
+
+        it('samples recognized keys and failure reasons independently of junk from the same IP', async () => {
+            const now = Date.now();
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+            const keys = [apiKeyService.generate(), apiKeyService.generate()];
+            for (const key of keys) {
+                await apiKeysRepo.create({
+                    m2mAppId,
+                    name: 'Audit sampling key',
+                    keyHash: key.keyHash,
+                    keyPrefix: key.keyPrefix,
+                    expiresAt: new Date(now + 86400000)
+                });
+            }
+            const app = Fastify();
+            app.get('/m2m', { preHandler: validator.buildHook('m2m_app') }, async () => ({ ok: true }));
+            app.get('/tenant', { preHandler: validator.buildHook('tenant') }, async () => ({ ok: true }));
+            const call = (key: string, url = '/m2m', remoteAddress = '192.0.2.1') =>
+                app.inject({ url, remoteAddress, headers: { [API_KEY_HEADER]: key } });
+            const count = async (
+                actionType: 'm2m-app.api-key.auth-failure.ip-blocked' | 'm2m-app.api-key.auth-failure.invalid-key'
+            ) => (await auditLogsRepo.findPaginated({ actionType }, { limit: 100, offset: 0 })).items.length;
+            try {
+                expect((await call('invalid')).statusCode).toBe(401);
+                for (const key of keys) {
+                    expect((await call(key.fullKey)).statusCode).toBe(401);
+                    expect((await call(key.fullKey, '/tenant')).statusCode).toBe(401);
+                    expect((await call(key.fullKey, '/m2m', '192.0.2.2')).statusCode).toBe(401);
+                    expect((await call(key.fullKey, '/tenant', '192.0.2.2')).statusCode).toBe(401);
+                }
+                expect(await count('m2m-app.api-key.auth-failure.ip-blocked')).toBe(2);
+                expect(await count('m2m-app.api-key.auth-failure.invalid-key')).toBe(2);
+                clock.mockReturnValue(now + 60_000);
+                expect((await call(keys[0]!.fullKey)).statusCode).toBe(401);
+                expect((await call(keys[0]!.fullKey, '/tenant')).statusCode).toBe(401);
+                expect(await count('m2m-app.api-key.auth-failure.ip-blocked')).toBe(3);
+                expect(await count('m2m-app.api-key.auth-failure.invalid-key')).toBe(3);
+            } finally {
+                await app.close();
+            }
+        });
+
+        it('records one failure per IP and window across concurrent attempts and changing keys', async () => {
+            const now = Date.now();
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+            const app = Fastify();
+            app.addHook('preHandler', validator.buildHook('m2m_app'));
+            app.get('/test', async () => ({ ok: true }));
+            const call = (ip: string, key: string) =>
+                app.inject({
+                    url: '/test',
+                    remoteAddress: ip,
+                    headers: { [API_KEY_HEADER]: key }
+                });
+            try {
+                const responses = await Promise.all(
+                    Array.from({ length: 20 }, (_, i) =>
+                        call('192.0.2.1', i % 2 ? 'invalid' : `priv_sk_${'a'.repeat(64)}`)
+                    )
+                );
+                expect(responses.every((response) => response.statusCode === 401)).toBe(true);
+                await call('192.0.2.2', 'invalid');
+                let logs = await auditLogsRepo.findPaginated(
+                    { actionType: 'api-key.auth-failure.invalid-key' },
+                    { limit: 100, offset: 0 }
+                );
+                expect(logs.items).toHaveLength(2);
+                clock.mockReturnValue(now + 60_000);
+                await call('192.0.2.1', 'invalid');
+                logs = await auditLogsRepo.findPaginated(
+                    { actionType: 'api-key.auth-failure.invalid-key' },
+                    { limit: 100, offset: 0 }
+                );
+                expect(logs.items).toHaveLength(3);
+            } finally {
+                await app.close();
+            }
+        });
+
+        it('reserves recognized-key audits when the unknown-IP budget is full and resets both budgets', async () => {
+            const now = Date.now();
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+            const writeAudit = vi.spyOn(auditLogsService, 'logSecurityEvent').mockResolvedValue();
+            const key = apiKeyService.generate();
+            await apiKeysRepo.create({
+                m2mAppId,
+                name: 'Audit capacity key',
+                keyHash: key.keyHash,
+                keyPrefix: key.keyPrefix,
+                expiresAt: new Date(now + 86400000)
+            });
+            const app = Fastify();
+            app.get('/test', { preHandler: validator.buildHook('m2m_app') }, async () => ({ ok: true }));
+            const call = (ip: string, apiKey = 'invalid') =>
+                app.inject({ url: '/test', remoteAddress: ip, headers: { [API_KEY_HEADER]: apiKey } });
+            try {
+                for (let i = 0; i < 10_001; i++) {
+                    expect((await call(`2001:db8::${i.toString(16)}`)).statusCode).toBe(401);
+                }
+                expect(writeAudit).toHaveBeenCalledTimes(10_000);
+                expect((await call('2001:db8::0')).statusCode).toBe(401);
+                expect(writeAudit).toHaveBeenCalledTimes(10_000);
+                expect((await call('2001:db8::0', key.fullKey)).statusCode).toBe(401);
+                expect(writeAudit).toHaveBeenCalledTimes(10_001);
+                expect(writeAudit.mock.lastCall?.[0]).toBe('m2m-app.api-key.auth-failure.ip-blocked');
+                expect((await call('2001:db8::1', key.fullKey)).statusCode).toBe(401);
+                expect(writeAudit).toHaveBeenCalledTimes(10_001);
+
+                clock.mockReturnValue(now + 60_000);
+                expect((await call('2001:db8::2710')).statusCode).toBe(401);
+                expect((await call('2001:db8::0', key.fullKey)).statusCode).toBe(401);
+                expect(writeAudit).toHaveBeenCalledTimes(10_003);
+            } finally {
+                await app.close();
+            }
+        });
+
         it('should create an invalid-format audit log for a missing API key', async () => {
             const app = Fastify();
             app.addHook('preHandler', validator.buildHook('tenant'));
@@ -1276,19 +1394,17 @@ describe('ApiKeyAuthValidator', () => {
             ]);
         });
 
-        it('keeps failures that name no app out of organization audiences', async ({ db }) => {
-            await requestWithKey('m2m_app', apiKeyService.generate().fullKey);
-            await requestWithKey('m2m_app', 'malformed');
+        it.for([
+            'not_found_or_inactive',
+            'invalid_format'
+        ])('keeps %s failures that name no app out of organization audiences', async (reason, { db }) => {
+            const key = reason === 'invalid_format' ? 'malformed' : apiKeyService.generate().fullKey;
+            expect((await requestWithKey('m2m_app', key)).statusCode).toBe(401);
 
             expect(await storedAudiences(db)).toEqual([
                 {
                     actionType: AUDIT_ACTIONS.API_KEY_AUTH_FAILURE_INVALID_KEY,
-                    reason: 'not_found_or_inactive',
-                    audience: null
-                },
-                {
-                    actionType: AUDIT_ACTIONS.API_KEY_AUTH_FAILURE_INVALID_KEY,
-                    reason: 'invalid_format',
+                    reason,
                     audience: null
                 }
             ]);

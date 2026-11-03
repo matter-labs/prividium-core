@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/node';
-import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiKeyAuthError } from '#middleware/api-key-auth';
 import { actorLogContext } from '#utils/actor-log-context';
 import { ForbiddenError, RateLimitError, UnauthorizedError } from '#utils/error-types';
@@ -13,7 +13,7 @@ import {
 import { ForbiddenRpcError, RpcException } from './errors';
 import { errorResponse, type JsonRpcResponse } from './json-rpc';
 
-export async function rpcErrorHandler(error: Error, request: FastifyRequest, reply: FastifyReply) {
+export async function rpcErrorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
     const requestId = request.getDecorator('rpcRequestId') ?? null;
 
     if ('code' in error && error.code === 'FST_ERR_CTP_INVALID_JSON_BODY') {
@@ -99,6 +99,19 @@ export async function rpcErrorHandler(error: Error, request: FastifyRequest, rep
                 message: error.message
             }
         });
+    }
+
+    if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
+        request.log.debug({ code: error.code, statusCode: error.statusCode }, 'Invalid RPC request');
+        return reply.status(200).send(
+            errorResponse({
+                id: requestId as JsonRpcResponse['id'],
+                error: {
+                    code: INVALID_REQUEST_ERROR_CODE,
+                    message: 'Invalid request'
+                }
+            })
+        );
     }
 
     request.log.error(

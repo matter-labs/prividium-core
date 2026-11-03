@@ -235,6 +235,7 @@ export const loadEnv = () =>
 
             // Rate limiting
             RATE_LIMIT_ENABLED: booleanFromString.default(true),
+            RATE_LIMIT_IP_MAX: z.coerce.number().int().positive().default(5000),
             RATE_LIMIT_AUTH_MAX: z.coerce.number().default(100),
             RATE_LIMIT_PUBLIC_MAX: z.coerce.number().default(300),
             RATE_LIMIT_USER_MAX: z.coerce.number().default(300),

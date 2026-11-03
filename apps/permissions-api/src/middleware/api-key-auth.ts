@@ -17,6 +17,8 @@ export const API_KEY_HEADER = 'x-api-key';
 export type ApiKeyTarget = Extract<SessionType, 'm2m_app' | 'tenant'>;
 
 const LAST_USED_UPDATE_INTERVAL_MS = 1000;
+const AUTH_FAILURE_AUDIT_WINDOW_MS = 60_000;
+const AUTH_FAILURE_AUDIT_MAX_ENTRIES = 10_000;
 
 const API_KEY_REJECTED = 'API key rejected';
 const EXPECTED_API_KEY_FORMAT = `${API_KEY_PREFIX} followed by ${API_KEY_RANDOM_LENGTH} letters or digits (${API_KEY_PREFIX.length + API_KEY_RANDOM_LENGTH} characters)`;
@@ -40,6 +42,9 @@ export class ApiKeyAuthValidator {
     private repos: Repositories;
     private auditLogsService: AuditLogsService;
     private lastUsedCache = new Map<string, number>(); // keyId -> last update timestamp (ms)
+    private authFailureAuditIps = new Set<string>();
+    private authFailureAuditKeys = new Set<string>();
+    private authFailureAuditWindowStart = 0;
 
     constructor({
         logger,
@@ -94,6 +99,7 @@ export class ApiKeyAuthValidator {
         if (!allowedTargets.includes(target)) {
             await this.logAuthFailure(request, this.getTargetConfig(target).validationErrors.invalidKey, {
                 reason: 'invalid_api_key',
+                apiKeyId: apiKeyRecord.id,
                 keyPrefix: apiKeyRecord.keyPrefix,
                 [this.getTargetConfig(target).column]: apiKeyRecord[this.getTargetConfig(target).column]!
             });
@@ -131,8 +137,20 @@ export class ApiKeyAuthValidator {
     private async logAuthFailure(
         request: FastifyRequest,
         actionType: AuditActionType,
-        details: { reason: string; keyPrefix?: string; tenantId?: string; m2mAppId?: string }
+        details: { reason: string; apiKeyId?: string; keyPrefix?: string; tenantId?: string; m2mAppId?: string }
     ): Promise<void> {
+        const now = Date.now();
+        if (now - this.authFailureAuditWindowStart >= AUTH_FAILURE_AUDIT_WINDOW_MS) {
+            this.authFailureAuditIps.clear();
+            this.authFailureAuditKeys.clear();
+            this.authFailureAuditWindowStart = now;
+        }
+        const samples = details.apiKeyId === undefined ? this.authFailureAuditIps : this.authFailureAuditKeys;
+        const sampleKey =
+            details.apiKeyId === undefined ? this.getIp(request) : `${details.apiKeyId}:${details.reason}`;
+        if (samples.has(sampleKey) || samples.size >= AUTH_FAILURE_AUDIT_MAX_ENTRIES) return;
+        samples.add(sampleKey);
+
         await this.auditLogsService.logSecurityEvent(
             actionType,
             'api-key',
@@ -185,6 +203,7 @@ export class ApiKeyAuthValidator {
         if (!targetId) {
             await this.logAuthFailure(request, targetConfig.validationErrors.invalidKey, {
                 reason: 'invalid_api_key',
+                apiKeyId: apiKeyRecord.id,
                 keyPrefix: apiKeyRecord.keyPrefix
             });
             throw this.rejection(request, 'invalid_api_key');
@@ -194,6 +213,7 @@ export class ApiKeyAuthValidator {
         if (!isIpAllowed) {
             await this.logAuthFailure(request, targetConfig.validationErrors.ipBlocked, {
                 reason: 'ip_not_whitelisted',
+                apiKeyId: apiKeyRecord.id,
                 keyPrefix: apiKeyRecord.keyPrefix,
                 [targetConfig.column]: targetId
             });
@@ -274,6 +294,7 @@ export class ApiKeyAuthValidator {
             if (activeOrgId === undefined) {
                 await this.logAuthFailure(request, this.getTargetConfig(target).validationErrors.invalidKey, {
                     reason: 'organization_deleted',
+                    apiKeyId: apiKeyRecord.id,
                     keyPrefix: apiKeyRecord.keyPrefix,
                     m2mAppId: m2mApp.id
                 });

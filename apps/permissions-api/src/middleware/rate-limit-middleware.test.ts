@@ -1,12 +1,14 @@
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
-import { describe, expect } from 'vitest';
+import { describe, expect, vi } from 'vitest';
 import { it } from '#test/unit-test-context';
 import { RateLimitError } from '#utils/error-types';
 import {
     actorKeyGenerator,
     isTrustedActor,
+    type RateLimitConfig,
     registerGlobalRateLimit,
+    registerPreAuthRateLimit,
     registerRateLimitForScope,
     userKeyGenerator
 } from './rate-limit-middleware';
@@ -116,6 +118,7 @@ describe('rate-limit-middleware', () => {
                     app,
                     {
                         enabled: false,
+                        ip: { max: 5000 },
                         auth: { max: 10 },
                         public: { max: 300 },
                         user: { max: 1 },
@@ -333,6 +336,7 @@ describe('rate-limit-middleware', () => {
                     app,
                     {
                         enabled: true,
+                        ip: { max: 5000 },
                         auth: { max: 10 },
                         public: { max: 300 },
                         user: { max: 1 },
@@ -387,5 +391,114 @@ describe('rate-limit-middleware', () => {
 
             await app.close();
         });
+    });
+});
+
+describe('limits before authentication', () => {
+    const config: RateLimitConfig = {
+        enabled: true,
+        ip: { max: 3 },
+        auth: { max: 1 },
+        public: { max: 1 },
+        user: { max: 1 },
+        rpc: { max: 1 },
+        m2m: { max: 1 },
+        windowMs: 60000
+    };
+
+    it.each([
+        'onRequest',
+        'preParsing'
+    ] as const)('keeps separate IP and actor counters with the IP check on %s', async (hook) => {
+        const app = Fastify();
+        app.setErrorHandler(testErrorHandler);
+        await app.register(async (scope) => {
+            await registerPreAuthRateLimit(scope, config, hook);
+            scope.addHook('preHandler', async (req) => {
+                req.auth = {
+                    type: 'user',
+                    currentUser: () => ({ id: req.headers['x-user'], roles: [] })
+                } as unknown as FastifyRequest['auth'];
+            });
+            registerGlobalRateLimit(scope, config, { max: 1, keyGenerator: actorKeyGenerator, hook: 'preHandler' });
+            scope.register(async (routes) => {
+                routes.get('/test', async () => ({ ok: true }));
+            });
+        });
+        const call = (user: string, remoteAddress = '192.0.2.1') =>
+            app.inject({ url: '/test', headers: { 'x-user': user }, remoteAddress });
+        try {
+            expect((await call('a')).statusCode).toBe(200);
+            const actorLimited = await call('a');
+            expect(actorLimited.statusCode).toBe(429);
+            expect(actorLimited.headers['x-ratelimit-limit']).toBe('1');
+            expect((await call('b')).statusCode).toBe(200);
+            const ipLimited = await call('c');
+            expect(ipLimited.statusCode).toBe(429);
+            expect(ipLimited.headers['x-ratelimit-limit']).toBe('3');
+            expect(ipLimited.headers['retry-after']).toBeDefined();
+            expect((await call('c', '192.0.2.2')).statusCode).toBe(200);
+            expect((await call('a', '192.0.2.3')).statusCode).toBe(429);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('stops requests before body parsing and child authentication', async () => {
+        const app = Fastify();
+        const authenticate = vi.fn(async () => {
+            throw new Error('authentication reached');
+        });
+        const parse = vi.fn();
+        app.setErrorHandler(testErrorHandler);
+        await app.register(async (scope) => {
+            await registerPreAuthRateLimit(scope, { ...config, ip: { max: 1 } });
+            scope.addHook('preParsing', async (_req, _reply, payload) => {
+                parse();
+                return payload;
+            });
+            scope.register(async (child) => {
+                child.addHook('onRequest', authenticate);
+                child.post('/test', async () => ({ ok: true }));
+            });
+        });
+        try {
+            await app.inject({ method: 'POST', url: '/test', payload: '{}' });
+            const rejected = await app.inject({ method: 'POST', url: '/test', payload: '{' });
+            expect(rejected.statusCode).toBe(429);
+            expect(authenticate).toHaveBeenCalledOnce();
+            expect(parse).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each([true, false])('applies the IP cap to trusted actors only when enabled=%s', async (enabled) => {
+        const app = Fastify();
+        app.setErrorHandler(testErrorHandler);
+        await app.register(async (scope) => {
+            await registerPreAuthRateLimit(scope, { ...config, enabled, ip: { max: 1 } });
+            scope.addHook('preHandler', async (req) => {
+                req.auth = { type: 'service' } as FastifyRequest['auth'];
+            });
+            registerGlobalRateLimit(
+                scope,
+                { ...config, enabled },
+                {
+                    max: 1,
+                    keyGenerator: actorKeyGenerator,
+                    hook: 'preHandler'
+                }
+            );
+            scope.register(async (routes) => {
+                routes.get('/test', async () => ({ ok: true }));
+            });
+        });
+        try {
+            expect((await app.inject('/test')).statusCode).toBe(200);
+            expect((await app.inject('/test')).statusCode).toBe(enabled ? 429 : 200);
+        } finally {
+            await app.close();
+        }
     });
 });

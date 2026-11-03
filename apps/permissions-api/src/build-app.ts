@@ -33,6 +33,7 @@ import {
     actorMax,
     type RateLimitConfig,
     registerGlobalRateLimit,
+    registerPreAuthRateLimit,
     registerRateLimitForScope,
     userKeyGenerator
 } from './middleware/rate-limit-middleware';
@@ -701,7 +702,8 @@ export async function buildApp(db: DB, config: AppConfig) {
             // ------------------------------------------------------------
             // Organization routes
             // ------------------------------------------------------------
-            app.register((app) => {
+            app.register(async (app) => {
+                await registerPreAuthRateLimit(app, config.rateLimit);
                 app.addHook('preHandler', createAuditContextMiddleware(auditLogsService, db));
                 app.register(organizationsRoutes, {
                     prefix: '/organizations',
@@ -730,7 +732,8 @@ export async function buildApp(db: DB, config: AppConfig) {
             // ------------------------------------------------------------
             // M2M application query routes
             // ------------------------------------------------------------
-            app.register((app) => {
+            app.register(async (app) => {
+                await registerPreAuthRateLimit(app, config.rateLimit);
                 app.addHook('preHandler', createAuditContextMiddleware(auditLogsService, db));
                 if (config.rateLimit) {
                     registerGlobalRateLimit(app, config.rateLimit, {
@@ -749,7 +752,8 @@ export async function buildApp(db: DB, config: AppConfig) {
             // Tenant routes
             // ------------------------------------------------------------
             if (config.tenantsEnabled) {
-                app.register((app) => {
+                app.register(async (app) => {
+                    await registerPreAuthRateLimit(app, config.rateLimit);
                     app.addHook('onRequest', sessionAuthValidator.buildHook({ targets: [{ type: 'tenant' }] }));
                     app.addHook('preHandler', createAuditContextMiddleware(auditLogsService, db));
                     app.register(tenantActions, { prefix: '/tenant-actions', tenantsService });
@@ -878,6 +882,8 @@ export async function buildApp(db: DB, config: AppConfig) {
     // Rpc routes
     // ------------------------------------------------------------
     app.register(async (app) => {
+        // Route CORS hooks must run before a 429; parsing and authentication must run after the IP check.
+        await registerPreAuthRateLimit(app, config.rateLimit, 'preParsing');
         app.addHook('onRequest', async (request, _reply) => {
             request.headers['content-type'] = 'application/json';
         });

@@ -5,6 +5,7 @@ import { RateLimitError } from '#utils/error-types';
 
 export interface RateLimitConfig {
     enabled: boolean;
+    ip: { max: number };
     auth: { max: number };
     public: { max: number };
     user: { max: number };
@@ -13,9 +14,24 @@ export interface RateLimitConfig {
     windowMs: number;
 }
 
+export async function registerPreAuthRateLimit(
+    app: FastifyInstance,
+    config: RateLimitConfig | undefined,
+    hook: 'onRequest' | 'preParsing' = 'onRequest'
+) {
+    if (!config?.enabled) return;
+
+    await registerRateLimitForScope(app, { max: config.ip.max, timeWindow: config.windowMs, hook });
+}
+
 export async function registerRateLimitForScope(
     app: FastifyInstance,
-    opts: { max: number; timeWindow: number; keyGenerator?: (req: FastifyRequest) => string }
+    opts: {
+        max: number;
+        timeWindow: number;
+        keyGenerator?: (req: FastifyRequest) => string;
+        hook?: 'onRequest' | 'preParsing';
+    }
 ) {
     await app.register(rateLimit, {
         max: opts.max,
@@ -34,7 +50,7 @@ export async function registerRateLimitForScope(
         global: false
     });
 
-    app.addHook('onRequest', app.rateLimit());
+    app.addHook(opts.hook ?? 'onRequest', app.rateLimit());
 }
 
 export interface GlobalRateLimitOpts {
