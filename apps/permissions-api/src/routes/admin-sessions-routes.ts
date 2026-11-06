@@ -38,6 +38,7 @@ export function adminSessionsRoutes(server: FastifyServer) {
                 ipAddress: session.ipAddress,
                 userAgent: session.userAgent,
                 createdAt: session.createdAt,
+                renewableUntil: session.renewableUntil ?? session.expiresAt,
                 oauthClientId: session.oauthClientId
             }));
 

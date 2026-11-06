@@ -19,6 +19,7 @@ export const AdminSessionSchema = z.object({
     ipAddress: z.string().nullable(),
     userAgent: z.string().nullable(),
     createdAt: z.date(),
+    renewableUntil: z.date(),
     oauthClientId: z.string().nullable()
 });
 
