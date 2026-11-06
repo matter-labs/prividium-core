@@ -35,7 +35,7 @@ const orgMember = caller('org-a', ['Admin(org-a)']);
 const orglessUser = caller(null, ['some_role']);
 
 describe('resolveContractOwnerOrganizationId', () => {
-    describe('operator (zone admin)', () => {
+    describe('zone operator', () => {
         it('defaults to their own org (zone) when not provided', () => {
             expect(resolveContractOwnerOrganizationId(operator, undefined)).toBeNull();
         });
