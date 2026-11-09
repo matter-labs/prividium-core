@@ -1,6 +1,7 @@
-import type { RpcMethodTable, TrimmedRpcMethod } from '@repo/api-kit';
+import type { AskNode, CheckedRpcMethod, RpcMethodTable } from '@repo/api-kit';
 import { actorLogContext } from '#utils/actor-log-context';
 import type { ChainRpc } from './chain-rpc';
+import { ForbiddenRpcError } from './errors';
 import { forbiddenMethod } from './generic-handlers/forbidden-method';
 import { openToPublic } from './generic-handlers/open-to-public';
 import { unrestricted } from './generic-handlers/unrestricted';
@@ -13,20 +14,49 @@ import { type MethodHandler, RpcCallHandler } from './rpc-service';
 // Positional, named or absent, as the client sent them: a node with named params refuses a list.
 const sentParams = rpcParamsSchema.optional();
 
+// A hook reaches the node only through the entry's own forward, so it passes the same access check.
+function askNode(
+    forward: MethodHandler<CallerRpcContext, ParamsSchema>,
+    context: CallerRpcContext,
+    method: string,
+    id: number | string
+): AskNode {
+    return async (params) => {
+        const reply = await forward.handle(context, method, params, id);
+        return 'error' in reply ? { error: reply.error } : { result: reply.result };
+    };
+}
+
 function forwardAsSent(
     name: string,
-    access: TrimmedRpcMethod['access'],
-    trim?: TrimmedRpcMethod['result']
+    { access, params = sentParams, allows, answer, result: visible }: CheckedRpcMethod
 ): MethodHandler<CallerRpcContext, ParamsSchema> {
-    const forward = access === 'public' ? openToPublic(name, sentParams) : unrestricted(name, sentParams);
-    if (trim === undefined) {
-        return forward;
-    }
+    const forward = access === 'public' ? openToPublic(name, params) : unrestricted(name, params);
     return {
         ...forward,
-        async handle(...call) {
-            const response = await forward.handle(...call);
-            return 'result' in response ? { ...response, result: trim(response.result) } : response;
+        async handle(context, method, params, id) {
+            if (access === 'authenticated') {
+                await context.authorizer.ensureUserExists();
+            }
+            if (allows !== undefined && !(await allows(params, context.authorizer))) {
+                throw new ForbiddenRpcError();
+            }
+            const response =
+                answer === undefined
+                    ? await forward.handle(context, method, params, id)
+                    : {
+                          jsonrpc: '2.0' as const,
+                          id,
+                          ...(await answer(
+                              params,
+                              context.authorizer,
+                              askNode(forward, context, method, id),
+                              context.logger
+                          ))
+                      };
+            return visible !== undefined && 'result' in response
+                ? { ...response, result: await visible(response.result, context.authorizer, context.logger) }
+                : response;
         }
     };
 }
@@ -36,7 +66,7 @@ export function tableRpc(table: RpcMethodTable): ChainRpc {
         if (entry === 'refused') {
             return forbiddenMethod(name);
         }
-        return typeof entry === 'string' ? forwardAsSent(name, entry) : forwardAsSent(name, entry.access, entry.result);
+        return forwardAsSent(name, typeof entry === 'string' ? { access: entry } : entry);
     });
     const methodNames = new Set(Object.keys(table));
     return (services) => {
@@ -52,7 +82,7 @@ export function tableRpc(table: RpcMethodTable): ChainRpc {
                 new RpcCallHandler<CallerRpcContext>(handlers, {
                     maxBatchSize: services.maxBatchSize,
                     targetRpc: new NodeRpcClient(services.nodeUrl),
-                    authorizer: new SessionRpcCaller(request.auth),
+                    authorizer: new SessionRpcCaller(request.auth, request.repos),
                     logger: request.log.child({ role: 'rpc', actor: actorLogContext(request) })
                 })
         };

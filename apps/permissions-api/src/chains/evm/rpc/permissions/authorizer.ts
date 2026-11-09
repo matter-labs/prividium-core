@@ -1,10 +1,10 @@
+import type { RpcCaller } from '@repo/api-kit';
 import type { FastifyRequest } from 'fastify';
 import type { Address, Hex } from 'viem';
 import type { AddressSet } from '#chains/evm/rpc/address-set';
 import type { GetLogsFilter } from '#chains/evm/rpc/methods/handlers/index';
 import type { MethodAccessType } from '#db/schema';
 import type { SystemPermission } from '#permissions/system-permissions';
-import type { RpcCaller } from '#rpc/rpc-caller';
 import type { AuthorizationResult } from '#services/authorization-service';
 
 export type LogData = { address: Hex; topics: Hex[] };

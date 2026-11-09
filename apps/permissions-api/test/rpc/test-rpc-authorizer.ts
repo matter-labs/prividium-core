@@ -89,6 +89,10 @@ export class TestRpcAuthorizer implements Authorizer {
         return Promise.resolve(new AddressSet(this.addresses));
     }
 
+    wallets(): Promise<Address[]> {
+        return Promise.resolve(this.addresses);
+    }
+
     assertCanFilterTransactions(): Promise<void> {
         return Promise.resolve();
     }

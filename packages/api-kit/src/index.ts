@@ -17,7 +17,18 @@ export type {
     InterfaceFunction,
     SystemContract
 } from './chain/chain';
-export type { JSONLike, RpcMethodAccess, RpcMethodTable, TableChain, TrimmedRpcMethod } from './chain/rpc-table';
+export {
+    type AskNode,
+    type CheckedRpcMethod,
+    checkedMethod,
+    type JSONLike,
+    type NodeAnswer,
+    type RpcCaller,
+    type RpcLog,
+    type RpcMethodAccess,
+    type RpcMethodTable,
+    type TableChain
+} from './chain/rpc-table';
 export {
     areChainAddressesEqual,
     chainAddressListIncludes,

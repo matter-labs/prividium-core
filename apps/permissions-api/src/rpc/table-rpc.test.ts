@@ -1,11 +1,18 @@
+import { checkedMethod } from '@repo/api-kit';
 import pino from 'pino';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { z } from 'zod/v4';
 import { AuthData } from '#middleware/auth-data';
 import type { RpcTransportRequest } from '#routes/rpc-transport';
 import { testRpcServices } from '#test/rpc/evm-surface';
 import { type FakeNode, fakeNode } from '#test/rpc/fake-node';
 import type { ChainRpcSurface } from './chain-rpc';
-import { FORBIDDEN_ERROR_CODE, METHOD_NOT_FOUND_ERROR_CODE, UNAUTHORIZED_ERROR_CODE } from './constants';
+import {
+    BAD_RPC_PARAMS_ERROR_CODE,
+    FORBIDDEN_ERROR_CODE,
+    METHOD_NOT_FOUND_ERROR_CODE,
+    UNAUTHORIZED_ERROR_CODE
+} from './constants';
 import { tableRpc } from './table-rpc';
 
 const table = tableRpc({ chain_status: 'public', chain_history: 'authenticated', chain_submit: 'refused' });
@@ -152,5 +159,125 @@ describe('tableRpc', () => {
             { jsonrpc: '2.0', id: 1, result: 'from the node' },
             expect.objectContaining({ id: 2, error: expect.objectContaining({ code: FORBIDDEN_ERROR_CODE }) })
         ]);
+    });
+});
+
+describe('tableRpc checked methods', () => {
+    const wallet = '0x00000000000000000000000000000000000000aa';
+    const owner = requestBy(
+        new AuthData({
+            user: { id: 'user-2', roles: [], wallets: [{ walletAddress: wallet }] } as never,
+            targetType: 'user',
+            expiresAt: new Date(),
+            authMethod: 'session'
+        })
+    );
+    const checked = tableRpc({
+        chain_entries: checkedMethod({
+            access: 'authenticated',
+            params: z.strictObject({ owner: z.string() }),
+            allows: async ({ owner }, caller) => (await caller.wallets()).includes(owner),
+            result: async (result, caller) => ({ result, seenBy: await caller.wallets() })
+        })
+    });
+
+    it('refuses a call its check refuses, before the node sees it', async () => {
+        const refused = await (await checked(testRpcServices({ nodeUrl: node.url })).proxy(owner)).handle(
+            call('chain_entries', { owner: 'someone-else' })
+        );
+
+        expect(refused).toMatchObject({ id: 1, error: { code: FORBIDDEN_ERROR_CODE } });
+        expect(node.calls).toEqual([]);
+    });
+
+    it('asks an anonymous caller to sign in before it runs the check', async () => {
+        const refused = await (await checked(testRpcServices({ nodeUrl: node.url })).proxy(anonymous)).handle(
+            call('chain_entries', { owner: wallet })
+        );
+
+        expect(refused).toMatchObject({ id: 1, error: { code: UNAUTHORIZED_ERROR_CODE } });
+        expect(node.calls).toEqual([]);
+    });
+
+    it('forwards a call its check allows and shows the caller what it makes of the result', async () => {
+        const served = await (await checked(testRpcServices({ nodeUrl: node.url })).proxy(owner)).handle(
+            call('chain_entries', { owner: wallet })
+        );
+
+        expect(served).toEqual({ jsonrpc: '2.0', id: 1, result: { result: 'from the node', seenBy: [wallet] } });
+        expect(node.calls).toEqual([{ id: 1, method: 'chain_entries', params: { owner: wallet } }]);
+    });
+
+    it.each([
+        ['a second spelling of a checked param', { owner: wallet, Owner: 'someone-else' }],
+        ['positional params', [wallet]],
+        ['no params', undefined]
+    ])('refuses %s before the node sees it', async (_, params) => {
+        const refused = await (await checked(testRpcServices({ nodeUrl: node.url })).proxy(owner)).handle(
+            call('chain_entries', params)
+        );
+
+        expect(refused).toMatchObject({ id: 1, error: { code: BAD_RPC_PARAMS_ERROR_CODE } });
+        expect(node.calls).toEqual([]);
+    });
+
+    describe('answered from several node calls', () => {
+        const answered = tableRpc({
+            chain_pages: checkedMethod({
+                access: 'authenticated',
+                params: z.strictObject({ from: z.number() }),
+                answer: async ({ from }, caller, ask) => {
+                    const first = await ask({ from });
+                    if (!('result' in first)) {
+                        return first;
+                    }
+                    const second = await ask({ from: from + 1 });
+                    return 'result' in second
+                        ? { result: { pages: [first.result, second.result], seenBy: await caller.wallets() } }
+                        : second;
+                }
+            })
+        });
+
+        it("asks the node under the method's own name as often as the entry needs", async () => {
+            const served = await (await answered(testRpcServices({ nodeUrl: node.url })).proxy(owner)).handle(
+                call('chain_pages', { from: 1 })
+            );
+
+            expect(served).toEqual({
+                jsonrpc: '2.0',
+                id: 1,
+                result: { pages: ['from the node', 'from the node'], seenBy: [wallet] }
+            });
+            expect(node.calls).toEqual([
+                { id: 1, method: 'chain_pages', params: { from: 1 } },
+                { id: 1, method: 'chain_pages', params: { from: 2 } }
+            ]);
+        });
+
+        it("passes the node's error on as the answer", async () => {
+            const failing = await fakeNode(() => ({ error: { code: -32600, message: 'out of range' } }));
+            onTestFinished(() => failing.close());
+
+            const served = await (await answered(testRpcServices({ nodeUrl: failing.url })).proxy(owner)).handle(
+                call('chain_pages', { from: 1 })
+            );
+
+            expect(served).toEqual({
+                jsonrpc: '2.0',
+                id: 1,
+                error: { code: -32600, message: 'out of range' }
+            });
+            expect(failing.calls).toHaveLength(1);
+        });
+
+        it('asks an anonymous caller to sign in before it asks the node', async () => {
+            const refused = await (await answered(testRpcServices({ nodeUrl: node.url })).proxy(anonymous)).handle(
+                call('chain_pages', { from: 1 })
+            );
+
+            expect(refused).toMatchObject({ id: 1, error: { code: UNAUTHORIZED_ERROR_CODE } });
+            expect(node.calls).toEqual([]);
+        });
     });
 });

@@ -33,7 +33,6 @@ const GET_LOGS_ORG_GRANT: SystemPermission[] = ['rpc_read_eth_getLogs'];
 
 export class RpcAuthorizer extends SessionRpcCaller implements Authorizer {
     private methodAuthService: MethodAuthorizer;
-    private repos: Repositories;
     private eventVerifier: EventPermissionVerifier;
     private targetRpc: ExternalRpc;
     private logger: PinoLogger;
@@ -54,9 +53,8 @@ export class RpcAuthorizer extends SessionRpcCaller implements Authorizer {
         logger: PinoLogger,
         requestId?: string
     ) {
-        super(auth);
+        super(auth, repos);
         this.methodAuthService = methodAuthService;
-        this.repos = repos;
         this.eventVerifier = eventVerifier;
         this.targetRpc = targetRpc;
         this.logger = logger;
@@ -141,32 +139,9 @@ export class RpcAuthorizer extends SessionRpcCaller implements Authorizer {
         );
     }
 
-    /**
-     * Collects all wallet addresses the caller has visibility over.
-     * Used by eth_getLogs pre-flight (couldQueryMatchPermissions) and address ownership checks.
-     *   - user: the user's own wallets.
-     *   - tenant: all wallets of users linked to the tenant.
-     *   - m2m_app: requires `org_rpc_access`, all wallets of users in linked orgs.
-     */
     async associatedAddresses(): Promise<AddressSet> {
         if (this._associatedAddresses === null) {
-            const addresses = await this.auth.dispatch(
-                {
-                    user: () => Promise.resolve(this.auth.currentUser().wallets.map((w) => w.walletAddress)),
-                    tenant: () => this.repos.tenants.allAssociatedWallets(this.auth.currentTenant().id),
-                    m2m_app: async () => {
-                        if (!hasSystemPermission(this.auth.currentM2mApp(), 'org_rpc_access')) {
-                            return [];
-                        }
-
-                        return this.repos.m2mApps.findAllWalletAddressesForApp(this.auth.currentM2mApp().id);
-                    }
-                },
-                new AuthenticationRequiredRpcError(
-                    `Invalid authentication type. Expected user, tenant or m2m_app, found ${this.auth.type}`
-                )
-            );
-            this._associatedAddresses = new AddressSet(addresses.filter(isEvmAddress));
+            this._associatedAddresses = new AddressSet((await this.wallets()).filter(isEvmAddress));
         }
 
         return this._associatedAddresses;
@@ -270,19 +245,6 @@ export class RpcAuthorizer extends SessionRpcCaller implements Authorizer {
                 },
                 m2m_app: () => this.auth.permix().check('sequencer', 'fullAccess'),
                 tenant: () => this.auth.permix().check('sequencer', 'fullAccess'),
-                service: () => false,
-                anonymous: () => false
-            },
-            new AuthenticationRequiredRpcError(`Invalid authentication type: ${this.auth.type}`)
-        );
-    }
-
-    hasFullReadAccess(): Promise<boolean> {
-        return this.auth.dispatch(
-            {
-                user: () => this.auth.permix().check('sequencer', 'fullReadAccess'),
-                m2m_app: () => this.auth.permix().check('sequencer', 'fullReadAccess'),
-                tenant: () => false,
                 service: () => false,
                 anonymous: () => false
             },
