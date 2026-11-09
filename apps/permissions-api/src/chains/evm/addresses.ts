@@ -8,7 +8,8 @@ export const EVM_ADDRESSES: AddressCodec = {
     pattern: EVM_ADDRESS_PATTERN,
     equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
     toBytes: (address) => hexToBytes(addressSchema.parse(address)),
-    fromBytes: (bytes) => addressSchema.parse(bytesToHex(bytes))
+    fromBytes: (bytes) => addressSchema.parse(bytesToHex(bytes)),
+    hexPrefix: '0x'
 };
 
 export function isEvmAddress(address: ChainAddress): address is Address {

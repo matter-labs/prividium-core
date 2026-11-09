@@ -14,6 +14,8 @@ export interface AddressCodec {
     toBytes(address: ChainAddress): Uint8Array;
     /** Returns the canonical form. */
     fromBytes(bytes: Uint8Array): ChainAddress;
+    // Set when the canonical form is this prefix and the bytes in hex, so a search matches part of an address.
+    readonly hexPrefix?: string;
 }
 
 // What a rule names on a contract, in the chain's own terms: a function selector on EVM.

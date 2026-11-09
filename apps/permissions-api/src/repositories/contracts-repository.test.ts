@@ -3,6 +3,7 @@ import { beforeEach, describe, expect } from 'vitest';
 import { type Fixture, it } from '#test/unit-test-context';
 import { EntityAlreadyExistsError, EntityNotFound, InvalidInputError } from '#utils/error-types';
 import { type ContractCreate, ContractsRepository, type ContractUpdate } from './contracts-repository';
+import { TemplatesRepository } from './templates-repository';
 
 describe('ContractsRepository', () => {
     let repository: ContractsRepository;
@@ -342,6 +343,67 @@ describe('ContractsRepository', () => {
 
             const result = await repository.getBytecodeDisclosureConfig(nonExistentAddress);
             expect(result).toBeNull();
+        });
+    });
+
+    describe('search', () => {
+        const tokenAddress = getAddress('0xabcdef0123456789abcdef0123456789abcdef01');
+        let templateId: number;
+
+        beforeEach<Fixture>(async ({ db }) => {
+            const template = await new TemplatesRepository(db).create({
+                templateKey: 'erc20',
+                name: 'ERC20 Token',
+                description: 'Standard ERC20 token template',
+                abi: validAbi
+            });
+            templateId = template.id;
+            await repository.create({ ...testContract, disclosedAddresses: [] });
+            await repository.create({
+                ...testContract,
+                contractAddress: tokenAddress,
+                name: 'Token',
+                disclosedAddresses: [],
+                templateId
+            });
+        });
+
+        async function found(searchQuery: string) {
+            const { items } = await repository.findGrouped({ limit: 10, offset: 0, searchQuery });
+            return items.map((item) =>
+                item.type === 'group' ? `${item.templateKey}: ${item.matchingContractsCount}` : item.contractAddress
+            );
+        }
+
+        it.each([
+            ['part of an address', '567890123456', [testContract.contractAddress]],
+            ['part of an address in another case', '0XABCDEF0123', ['erc20: 1']],
+            ['a whole checksummed address', tokenAddress, ['erc20: 1']]
+        ])('finds contracts by %s', async (_, searchQuery, expected) => {
+            expect(await found(searchQuery)).toEqual(expected);
+        });
+
+        it('finds nothing for a part no address holds', async () => {
+            expect(await found('ffffffff')).toEqual([]);
+        });
+
+        it("finds a template's contracts by part of an address", async () => {
+            await repository.create({
+                ...testContract,
+                contractAddress: getAddress('0x1111111111111111111111111111111111111111'),
+                name: 'Other token',
+                disclosedAddresses: [],
+                templateId
+            });
+
+            const { items } = await repository.findByTemplatePaginated({
+                templateId,
+                limit: 10,
+                offset: 0,
+                searchQuery: 'ef0123456789'
+            });
+
+            expect(items.map((item) => item.contractAddress)).toEqual([tokenAddress]);
         });
     });
 });

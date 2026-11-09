@@ -10,7 +10,7 @@ import type { SiweService } from '#services/siwe-service';
 import type { WalletAssociationGuard } from '#services/wallet-association-guard';
 import { WalletAssociationService } from '#services/wallet-association-service';
 import { EntityNotFound } from '#utils/error-types';
-import { addressSchema } from '#utils/schemas/address';
+import { chainAddressSchema } from '#utils/schemas/address';
 import { ErrorResponseSchema } from '#utils/schemas/fastify-common';
 import {
     AssociateWalletSchema,
@@ -20,7 +20,7 @@ import {
 } from './schemas/wallets';
 
 const walletAddressParamSchema = z.object({
-    walletAddress: addressSchema
+    walletAddress: chainAddressSchema
 });
 
 type Deps = {

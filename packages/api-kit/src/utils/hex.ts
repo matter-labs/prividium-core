@@ -1,6 +1,6 @@
 import type { Hex } from 'viem';
 
-export function hexListIncludes(list: Hex[], toCheck: Hex): boolean {
+export function hexListIncludes(list: readonly string[], toCheck: Hex): boolean {
     return list.some((elem) => elem.toLowerCase() === toCheck.toLowerCase());
 }
 

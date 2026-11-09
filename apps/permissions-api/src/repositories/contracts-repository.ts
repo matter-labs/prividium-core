@@ -1,6 +1,19 @@
 import { NAME_MAX_LENGTH } from '@repo/access-control';
-import { areChainAddressesEqual, type ChainAddress, selectedChain } from '@repo/api-kit';
-import { and, count, desc, eq, ilike, inArray, isNotNull, isNull, or, type SQL, sql } from 'drizzle-orm';
+import { areChainAddressesEqual, type ChainAddress, chainAddress, selectedChain } from '@repo/api-kit';
+import {
+    and,
+    count,
+    desc,
+    eq,
+    ilike,
+    inArray,
+    isNotNull,
+    isNull,
+    or,
+    type SQL,
+    type SQLWrapper,
+    sql
+} from 'drizzle-orm';
 import type { Hex } from 'viem';
 import { z } from 'zod/v4';
 import type { DbOrTx } from '#db/index';
@@ -129,6 +142,17 @@ export const contractsByTemplateResponseSchema = z.object({
 
 export type ContractsByTemplateResponse = z.infer<typeof contractsByTemplateResponseSchema>;
 
+function addressMatches(column: SQLWrapper, searchQuery: string): SQL {
+    const { addresses } = selectedChain();
+    const partOfHex =
+        addresses.hexPrefix === undefined
+            ? undefined
+            : sql`(${addresses.hexPrefix} || encode(${column}, 'hex')) ILIKE ${`%${escapeLike(searchQuery)}%`}`;
+    const whole = addresses.schema.safeParse(searchQuery);
+    const wholeAddress = whole.success ? sql`${column} = ${chainAddress.toDriver(whole.data)}` : undefined;
+    return or(partOfHex, wholeAddress) ?? sql`false`;
+}
+
 export class ContractsRepository extends BaseRepository {
     /**
      * Find contracts grouped by template
@@ -177,7 +201,7 @@ export class ContractsRepository extends BaseRepository {
                               WHERE c2.template_id = ${contractTemplatesTable.id}
                               ${byOrgC2}
                               AND (
-                                  ('0x' || encode(c2.contract_address, 'hex')) ILIKE ${`%${escapeLike(searchQuery)}%`}
+                                  ${addressMatches(sql`c2.contract_address`, searchQuery)}
                                   OR c2.name ILIKE ${`%${escapeLike(searchQuery)}%`}
                               )
                           )`
@@ -219,7 +243,7 @@ export class ContractsRepository extends BaseRepository {
                             and(
                                 eq(contractsTable.templateId, group.templateId),
                                 or(
-                                    sql`('0x' || encode(${contractsTable.contractAddress}, 'hex')) ILIKE ${pattern}`,
+                                    addressMatches(contractsTable.contractAddress, searchQuery),
                                     ilike(contractsTable.name, pattern)
                                 ),
                                 byOrg
@@ -579,7 +603,7 @@ export class ContractsRepository extends BaseRepository {
         const pattern = `%${escapeLike(searchQuery)}%`;
         return sql`(
             ${contractsTable.name} ILIKE ${pattern}
-            OR ('0x' || encode(${contractsTable.contractAddress}, 'hex')) ILIKE ${pattern}
+            OR ${addressMatches(contractsTable.contractAddress, searchQuery)}
             OR ${contractsTable.description} ILIKE ${pattern}
         )`;
     }
