@@ -1,5 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import pino from 'pino';
+import { toFunctionSelector } from 'viem';
 import { beforeEach, describe, expect } from 'vitest';
 import { ZKSYNC_SYSTEM_CONTRACTS } from '#chains/evm/system-contracts';
 import type { DB } from '#db/index';
@@ -112,6 +113,63 @@ describe('syncSystemContracts', () => {
             disclose_bytecode: registryEntry.discloseBytecode,
             is_system_contract: true
         });
+    });
+
+    it("opens a contract's public functions when it first registers it, and leaves them to admins after", async ({
+        db
+    }) => {
+        const opened = [{ ...registryEntry, publicFunctions: ['function withdraw(address)'] }];
+        const rules = () =>
+            db.query.contractFunctionPermissionsTable.findMany({
+                where: eq(contractFunctionPermissionsTable.contractAddress, registryAddress)
+            });
+
+        await syncSystemContracts(db, logger, opened);
+        expect(await rules()).toEqual([
+            expect.objectContaining({
+                methodSelector: toFunctionSelector('withdraw(address)'),
+                accessType: 'write',
+                ruleType: 'public'
+            })
+        ]);
+
+        await db
+            .delete(contractFunctionPermissionsTable)
+            .where(eq(contractFunctionPermissionsTable.contractAddress, registryAddress));
+        await syncSystemContracts(db, logger, opened);
+        expect(await rules()).toEqual([]);
+    });
+
+    it('takes over a contract an admin registered at the address, keeping its rules and opening none', async ({
+        db
+    }) => {
+        await db.insert(contractsTable).values({
+            contractAddress: registryAddress,
+            abi: '[]',
+            name: 'Registered by an admin',
+            description: null,
+            discloseErc20TotalSupply: false,
+            discloseBytecode: false,
+            isSystemContract: false,
+            disclosureStartBlock: '0x0'
+        });
+        await db.insert(contractFunctionPermissionsTable).values({
+            contractAddress: registryAddress,
+            methodSelector: '0x12345678',
+            accessType: 'write',
+            functionSignature: 'function test()',
+            ruleType: 'public'
+        });
+
+        await syncSystemContracts(db, logger, [{ ...registryEntry, publicFunctions: ['function withdraw(address)'] }]);
+
+        expect(
+            await db.query.contractsTable.findFirst({ where: eq(contractsTable.contractAddress, registryAddress) })
+        ).toMatchObject({ isSystemContract: true, name: registryEntry.name, templateId: null });
+        const rules = await db.query.contractFunctionPermissionsTable.findMany({
+            where: eq(contractFunctionPermissionsTable.contractAddress, registryAddress)
+        });
+        expect(rules.map((rule) => rule.methodSelector)).toEqual(['0x12345678']);
     });
 
     it('preserves existing function permissions', async ({ db }) => {

@@ -32,7 +32,6 @@ import type { Authorizer, DeploymentAuthorization, DisclosureConfig, LogData } f
 const GET_LOGS_ORG_GRANT: SystemPermission[] = ['rpc_read_eth_getLogs'];
 
 export class RpcAuthorizer extends SessionRpcCaller implements Authorizer {
-    private methodAuthService: MethodAuthorizer;
     private eventVerifier: EventPermissionVerifier;
     private targetRpc: ExternalRpc;
     private logger: PinoLogger;
@@ -53,8 +52,7 @@ export class RpcAuthorizer extends SessionRpcCaller implements Authorizer {
         logger: PinoLogger,
         requestId?: string
     ) {
-        super(auth, repos);
-        this.methodAuthService = methodAuthService;
+        super(auth, repos, methodAuthService);
         this.eventVerifier = eventVerifier;
         this.targetRpc = targetRpc;
         this.logger = logger;
@@ -111,27 +109,18 @@ export class RpcAuthorizer extends SessionRpcCaller implements Authorizer {
                         rpcMethod,
                         requestId: this.requestId
                     }),
-                m2m_app: async () => {
-                    const m2mApp = this.auth.currentM2mApp();
-                    if (!hasSystemPermission(m2mApp, 'org_rpc_access')) {
-                        return { authorized: false, ruleId: 'm2m.rpc_access_missing' } satisfies AuthorizationResult;
-                    }
-
-                    const user = await this.repos.m2mApps.findUserByAddressForApp(m2mApp.id, from);
-                    if (!user) {
-                        return { authorized: false, ruleId: 'm2m.user_not_found' } satisfies AuthorizationResult;
-                    }
-
-                    return this.methodAuthService.checkMethodAuthorizationForUser({
-                        fromAddress: from,
-                        contractAddress: to,
-                        user,
-                        calldata: callData,
-                        accessTypeCheck: access,
-                        rpcMethod,
-                        requestId: this.requestId
-                    });
-                }
+                m2m_app: () =>
+                    this.forAppWallet(from, (user) =>
+                        this.methodAuthService.checkMethodAuthorizationForUser({
+                            fromAddress: from,
+                            contractAddress: to,
+                            user,
+                            calldata: callData,
+                            accessTypeCheck: access,
+                            rpcMethod,
+                            requestId: this.requestId
+                        })
+                    )
             },
             new AuthenticationRequiredRpcError(
                 `Invalid authentication type. Expected user, tenant or m2m_app, found ${this.auth.type}`
@@ -235,21 +224,6 @@ export class RpcAuthorizer extends SessionRpcCaller implements Authorizer {
 
     checkStorageRead(_contract: Address, _slot: Hex): Promise<boolean> {
         return Promise.resolve(false);
-    }
-
-    hasFullSequencerAccess(): Promise<boolean> {
-        return this.auth.dispatch(
-            {
-                user: () => {
-                    return this.auth.permix().check('sequencer', 'fullAccess');
-                },
-                m2m_app: () => this.auth.permix().check('sequencer', 'fullAccess'),
-                tenant: () => this.auth.permix().check('sequencer', 'fullAccess'),
-                service: () => false,
-                anonymous: () => false
-            },
-            new AuthenticationRequiredRpcError(`Invalid authentication type: ${this.auth.type}`)
-        );
     }
 
     async hasRpcMethodPermission(method: string): Promise<boolean> {

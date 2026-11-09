@@ -347,6 +347,113 @@ describe('AuthorizationService', () => {
         });
     });
 
+    describe('checkActionForUser', () => {
+        const action = toFunctionSelector('transfer(address,uint256)');
+        const paying = (to: Address) =>
+            encodeFunctionData({ abi: transferAbi, functionName: 'transfer', args: [to, 1n] });
+        const call = { actor: activeWallet, target: contractAddress, action, accessTypeCheck: 'write' as const };
+        const user = fakeUser([activeWallet]);
+
+        beforeEach<Fixture>(async () => {
+            await permissionsRepo.create({
+                contractAddress,
+                functionSignature: 'function transfer(address,uint256)',
+                accessType: 'write',
+                ruleType: 'restrictArgument',
+                argumentRestrictions: [{ argumentIndex: 0 }]
+            });
+        });
+
+        it("decides the target's rule for the action it is given, reading the arguments from the payload", async () => {
+            expect(await authService.checkActionForUser({ ...call, user, payload: paying(activeWallet) })).toEqual({
+                authorized: true,
+                ruleId: 'rule.restrict_argument.allow'
+            });
+            expect(await authService.checkActionForUser({ ...call, user, payload: paying(movedWallet) })).toEqual({
+                authorized: false,
+                ruleId: 'rule.restrict_argument.deny'
+            });
+        });
+
+        it("refuses an actor that is not one of the user's wallets", async () => {
+            expect(
+                await authService.checkActionForUser({
+                    ...call,
+                    actor: movedWallet,
+                    user,
+                    payload: paying(movedWallet)
+                })
+            ).toEqual({ authorized: false, ruleId: 'wallet.not_owned_by_user' });
+        });
+
+        it('refuses an action the target has no rule for', async () => {
+            expect(
+                await authService.checkActionForUser({
+                    ...call,
+                    action: toFunctionSelector('approve(address,uint256)'),
+                    user,
+                    payload: '0x'
+                })
+            ).toEqual({ authorized: false, ruleId: 'permission.missing' });
+        });
+
+        it('refuses a tenant that does not hold the acting wallet', async ({ db }) => {
+            const tenant = await new TenantsRepository(db).create({
+                name: 'action-tenant',
+                publicKey: '0xdddddddddddddddddddddddddddddddddddddddd',
+                defaultRoles: []
+            });
+
+            expect(
+                await authService.checkActionForTenant(tenant.id, { ...call, payload: paying(activeWallet) })
+            ).toEqual({ authorized: false, ruleId: 'tenant.not_associated' });
+        });
+
+        it('decides a tenant action by the rules of its user who holds the acting wallet', async ({ db }) => {
+            const tenants = new TenantsRepository(db);
+            const tenant = await tenants.create({
+                name: 'acting-tenant',
+                publicKey: '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+                defaultRoles: []
+            });
+            await tenants.createUser(tenant.id, {
+                displayName: 'Tenant User',
+                walletAddresses: [{ walletAddress: activeWallet }]
+            });
+
+            expect(
+                await authService.checkActionForTenant(tenant.id, { ...call, payload: paying(activeWallet) })
+            ).toEqual({ authorized: true, ruleId: 'rule.restrict_argument.allow' });
+        });
+
+        it.each([
+            ['suspended', { suspendedAt: new Date() }, 'user.suspended'],
+            [
+                'of a deleted organization',
+                { organizationId: 'org-1', organization: { id: 'org-1', name: 'Gone', deletedAt: new Date() } },
+                'user.organization_deleted'
+            ]
+        ])('refuses a user who is %s, as admit refuses the signer', async (_, change, ruleId) => {
+            expect(
+                await authService.checkActionForUser({
+                    ...call,
+                    user: { ...user, ...change },
+                    payload: paying(activeWallet)
+                })
+            ).toEqual({ authorized: false, ruleId });
+        });
+
+        it('never decides the watchdog by permission rows', async () => {
+            expect(
+                await authService.checkActionForUser({
+                    ...call,
+                    user: { ...user, source: 'watchdog' },
+                    payload: paying(activeWallet)
+                })
+            ).toEqual({ authorized: false, ruleId: 'watchdog.not_granted' });
+        });
+    });
+
     describe('domain discovery without a wallet', () => {
         const functionSignature = 'function eip712Domain()';
         const request = (overrides: Partial<MethodAuthorizationRequest> = {}): MethodAuthorizationRequest => ({

@@ -1,23 +1,47 @@
-import type { AskNode, CheckedRpcMethod, RpcMethodTable } from '@repo/api-kit';
+import {
+    type AskNode,
+    type CheckedRpcMethod,
+    checkedMethod,
+    type RpcMethodTable,
+    type TransactionAction
+} from '@repo/api-kit';
 import { actorLogContext } from '#utils/actor-log-context';
 import type { ChainRpc } from './chain-rpc';
-import { ForbiddenRpcError } from './errors';
+import { ForbiddenRpcError, WrongArguments } from './errors';
 import { forbiddenMethod } from './generic-handlers/forbidden-method';
 import { openToPublic } from './generic-handlers/open-to-public';
 import { unrestricted } from './generic-handlers/unrestricted';
 import { rpcParamsSchema } from './json-rpc';
 import { NodeRpcClient } from './node-rpc';
 import type { ParamsSchema } from './params-schemas';
-import { type CallerRpcContext, SessionRpcCaller } from './rpc-caller';
-import { type MethodHandler, RpcCallHandler } from './rpc-service';
+import { SessionRpcCaller } from './rpc-caller';
+import { type MethodHandler, RpcCallHandler, type RpcContext } from './rpc-service';
+
+type TableRpcContext = RpcContext & { authorizer: SessionRpcCaller };
 
 // Positional, named or absent, as the client sent them: a node with named params refuses a list.
 const sentParams = rpcParamsSchema.optional();
 
+async function assertMayDoAll(
+    caller: SessionRpcCaller,
+    actions: readonly TransactionAction[] | undefined,
+    method: string
+): Promise<void> {
+    if (actions === undefined || actions.length === 0) {
+        throw new WrongArguments('Unsupported transaction');
+    }
+    for (const entry of actions) {
+        const decision = await caller.checkAction(entry, method);
+        if (!decision.authorized) {
+            throw new ForbiddenRpcError(undefined, decision.reason, undefined, decision.ruleId);
+        }
+    }
+}
+
 // A hook reaches the node only through the entry's own forward, so it passes the same access check.
 function askNode(
-    forward: MethodHandler<CallerRpcContext, ParamsSchema>,
-    context: CallerRpcContext,
+    forward: MethodHandler<TableRpcContext, ParamsSchema>,
+    context: TableRpcContext,
     method: string,
     id: number | string
 ): AskNode {
@@ -29,8 +53,8 @@ function askNode(
 
 function forwardAsSent(
     name: string,
-    { access, params = sentParams, allows, answer, result: visible }: CheckedRpcMethod
-): MethodHandler<CallerRpcContext, ParamsSchema> {
+    { access, params = sentParams, allows, actions, answer, result: visible }: CheckedRpcMethod
+): MethodHandler<TableRpcContext, ParamsSchema> {
     const forward = access === 'public' ? openToPublic(name, params) : unrestricted(name, params);
     return {
         ...forward,
@@ -40,6 +64,9 @@ function forwardAsSent(
             }
             if (allows !== undefined && !(await allows(params, context.authorizer))) {
                 throw new ForbiddenRpcError();
+            }
+            if (actions !== undefined) {
+                await assertMayDoAll(context.authorizer, actions(params), method);
             }
             const response =
                 answer === undefined
@@ -66,8 +93,10 @@ export function tableRpc(table: RpcMethodTable): ChainRpc {
         if (entry === 'refused') {
             return forbiddenMethod(name);
         }
-        return forwardAsSent(name, typeof entry === 'string' ? { access: entry } : entry);
+        return forwardAsSent(name, typeof entry === 'string' ? checkedMethod({ access: entry }) : entry);
     });
+    // As on EVM, full sequencer access skips every refusal and hook of the table.
+    const fullAccessHandlers = Object.keys(table).map((name) => unrestricted(name, sentParams));
     const methodNames = new Set(Object.keys(table));
     return (services) => {
         if (services.rpcObserverFor !== undefined || services.authorizerFor !== undefined) {
@@ -78,13 +107,18 @@ export function tableRpc(table: RpcMethodTable): ChainRpc {
         return {
             methodNames,
             params: rpcParamsSchema,
-            proxy: async (request) =>
-                new RpcCallHandler<CallerRpcContext>(handlers, {
-                    maxBatchSize: services.maxBatchSize,
-                    targetRpc: new NodeRpcClient(services.nodeUrl),
-                    authorizer: new SessionRpcCaller(request.auth, request.repos),
-                    logger: request.log.child({ role: 'rpc', actor: actorLogContext(request) })
-                })
+            proxy: async (request) => {
+                const authorizer = new SessionRpcCaller(request.auth, request.repos, services.methodAuthService);
+                return new RpcCallHandler<TableRpcContext>(
+                    (await authorizer.hasFullSequencerAccess()) ? fullAccessHandlers : handlers,
+                    {
+                        maxBatchSize: services.maxBatchSize,
+                        targetRpc: new NodeRpcClient(services.nodeUrl),
+                        authorizer,
+                        logger: request.log.child({ role: 'rpc', actor: actorLogContext(request) })
+                    }
+                );
+            }
         };
     };
 }

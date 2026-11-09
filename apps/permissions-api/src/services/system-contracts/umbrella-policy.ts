@@ -1,4 +1,4 @@
-import type { ChainAddress } from '@repo/api-kit';
+import type { ChainAction, ChainAddress } from '@repo/api-kit';
 import { type Address, type Hex, toFunctionSelector } from 'viem';
 
 type UmbrellaPolicy = {
@@ -52,7 +52,7 @@ const selectorsByAddress = new Map(
 
 export function canInheritSystemContractUmbrella(
     address: ChainAddress,
-    selector: Hex,
+    selector: ChainAction,
     allowSystemReads: boolean
 ): boolean {
     const policy = selectorsByAddress.get(address.toLowerCase());

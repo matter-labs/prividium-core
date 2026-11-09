@@ -1,4 +1,4 @@
-import { checkedMethod } from '@repo/api-kit';
+import { checkedMethod, type TransactionAction } from '@repo/api-kit';
 import pino from 'pino';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod/v4';
@@ -40,18 +40,23 @@ function requestBy(auth: AuthData): RpcTransportRequest {
 const anonymous = requestBy(new AuthData({ targetType: 'anonymous', expiresAt: new Date(), authMethod: 'session' }));
 const signedIn = requestBy(
     new AuthData({
-        m2mApp: { id: 'app-1', ownerOrganizationId: null } as never,
+        m2mApp: { id: 'app-1', ownerOrganizationId: null, roles: [] } as never,
         targetType: 'm2m_app',
         expiresAt: new Date(),
         authMethod: 'api_key'
     })
 );
 const user = requestBy(
-    new AuthData({ user: { id: 'user-1' } as never, targetType: 'user', expiresAt: new Date(), authMethod: 'session' })
+    new AuthData({
+        user: { id: 'user-1', roles: [] } as never,
+        targetType: 'user',
+        expiresAt: new Date(),
+        authMethod: 'session'
+    })
 );
 const tenant = requestBy(
     new AuthData({
-        tenant: { id: 'tenant-1' } as never,
+        tenant: { id: 'tenant-1', defaultRoles: [] } as never,
         targetType: 'tenant',
         expiresAt: new Date(),
         authMethod: 'session'
@@ -124,7 +129,10 @@ describe('tableRpc', () => {
         const tipNode = await fakeNode(() => answers.shift() ?? {});
         onTestFinished(() => tipNode.close());
         const trimmed = tableRpc({
-            chain_tip: { access: 'public', result: (result) => ({ height: (result as { height: number }).height }) }
+            chain_tip: checkedMethod({
+                access: 'public',
+                result: (result) => ({ height: (result as { height: number }).height })
+            })
         })(testRpcServices({ nodeUrl: tipNode.url }));
         const handlers = await trimmed.proxy(anonymous);
 
@@ -147,6 +155,33 @@ describe('tableRpc', () => {
             expect(await handlers.handle(call(method, params))).toMatchObject({ id: 1, error: { code } });
         }
         expect(node.calls).toEqual([]);
+    });
+
+    it('forwards every listed method as sent to a caller with full sequencer access, one it refuses included', async () => {
+        const fullAccess = requestBy(
+            new AuthData({
+                user: {
+                    id: 'user-4',
+                    organizationId: null,
+                    roles: [{ organizationId: null, systemPermissions: ['full_sequencer_rpc_access'] }],
+                    wallets: []
+                } as never,
+                targetType: 'user',
+                expiresAt: new Date(),
+                authMethod: 'session'
+            })
+        );
+        const handlers = await surface.proxy(fullAccess);
+
+        expect(await handlers.handle(call('chain_submit', { payload: 'AAAA' }))).toEqual({
+            jsonrpc: '2.0',
+            id: 1,
+            result: 'from the node'
+        });
+        expect(await handlers.handle(call('eth_chainId'))).toMatchObject({
+            error: { code: METHOD_NOT_FOUND_ERROR_CODE }
+        });
+        expect(node.calls).toEqual([{ id: 1, method: 'chain_submit', params: { payload: 'AAAA' } }]);
     });
 
     it('decides each call of a batch on its own', async () => {
@@ -279,5 +314,101 @@ describe('tableRpc checked methods', () => {
             expect(refused).toMatchObject({ id: 1, error: { code: UNAUTHORIZED_ERROR_CODE } });
             expect(node.calls).toEqual([]);
         });
+    });
+});
+
+describe('tableRpc transactions', () => {
+    const wallet = '0x00000000000000000000000000000000000000aa';
+    const elsewhere = '0x00000000000000000000000000000000000000bb';
+    const target = '0x00000000000000000000000000000000000000cc';
+    const owner = requestBy(
+        new AuthData({
+            user: { id: 'user-3', roles: [], wallets: [{ walletAddress: wallet }] } as never,
+            targetType: 'user',
+            expiresAt: new Date(),
+            authMethod: 'session'
+        })
+    );
+    const decided: unknown[] = [];
+    const methodAuthService = {
+        checkActionForUser: async (request: { action: string }) => {
+            decided.push(request);
+            return request.action === 'allowed'
+                ? { authorized: true, ruleId: 'rule.public.allow' }
+                : { authorized: false, ruleId: 'permission.missing' };
+        }
+    } as never;
+    // The params stand for the transaction, read here as the actions it does.
+    const submit = tableRpc({
+        chain_submit: checkedMethod({
+            access: 'authenticated',
+            params: z.strictObject({ actions: z.array(z.custom<TransactionAction>()).optional() }),
+            actions: ({ actions }) => actions
+        })
+    });
+    const proxy = (caller: RpcTransportRequest) =>
+        submit(testRpcServices({ nodeUrl: node.url, methodAuthService })).proxy(caller);
+    const sender = (actor: string): TransactionAction => ({ kind: 'sender', actor });
+    const callOf = (action: string): TransactionAction => ({
+        kind: 'call',
+        actor: wallet,
+        target,
+        action,
+        payload: 'AAAA',
+        access: 'write'
+    });
+
+    afterEach(() => {
+        decided.length = 0;
+    });
+
+    it('forwards a transaction the caller may do all of, asking the rules about each call', async () => {
+        const served = await (await proxy(owner)).handle(
+            call('chain_submit', { actions: [sender(wallet), callOf('allowed')] })
+        );
+
+        expect(served).toEqual({ jsonrpc: '2.0', id: 1, result: 'from the node' });
+        expect(decided).toEqual([
+            {
+                actor: wallet,
+                target,
+                action: 'allowed',
+                payload: 'AAAA',
+                accessTypeCheck: 'write',
+                rpcMethod: 'chain_submit',
+                user: expect.objectContaining({ id: 'user-3' })
+            }
+        ]);
+        expect(node.calls).toHaveLength(1);
+    });
+
+    it.each([
+        ['a call the rules refuse', [callOf('refused'), sender(wallet)]],
+        ["a sender that is not the caller's wallet", [callOf('allowed'), sender(elsewhere)]]
+    ])('refuses the whole transaction for %s, before the node sees it', async (_, actions) => {
+        const refused = await (await proxy(owner)).handle(call('chain_submit', { actions }));
+
+        expect(refused).toMatchObject({ id: 1, error: { code: FORBIDDEN_ERROR_CODE } });
+        expect(node.calls).toEqual([]);
+    });
+
+    it.each([
+        ['the chain cannot read', {}],
+        ['that does nothing', { actions: [] }]
+    ])('refuses a transaction %s', async (_, params) => {
+        const refused = await (await proxy(owner)).handle(call('chain_submit', params));
+
+        expect(refused).toMatchObject({
+            id: 1,
+            error: { code: BAD_RPC_PARAMS_ERROR_CODE, message: 'Unsupported transaction' }
+        });
+        expect(node.calls).toEqual([]);
+    });
+
+    it('asks an anonymous caller to sign in before it reads the transaction', async () => {
+        const refused = await (await proxy(anonymous)).handle(call('chain_submit', { actions: [sender(wallet)] }));
+
+        expect(refused).toMatchObject({ id: 1, error: { code: UNAUTHORIZED_ERROR_CODE } });
+        expect(node.calls).toEqual([]);
     });
 });

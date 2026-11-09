@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { type SystemContract, selectedChain } from '@repo/api-kit';
 import { and, eq, inArray, notInArray } from 'drizzle-orm';
 import type { DbOrTx } from '#db/index';
-import { contractsTable } from '#db/schema';
+import { contractFunctionPermissionsTable, contractsTable } from '#db/schema';
 import type { PinoLogger } from '#utils/logger';
 
 type SystemContractRow = Omit<typeof contractsTable.$inferSelect, 'createdAt' | 'updatedAt'>;
@@ -20,8 +20,11 @@ export async function syncSystemContracts(
         log.info('System contracts sync skipped: the chain declares none');
         return;
     }
-    const rows = systemContracts.map(toRow);
-    const addresses = rows.map((row) => row.contractAddress);
+    const entries = systemContracts.map((contract) => ({
+        row: toRow(contract),
+        publicFunctions: contract.publicFunctions ?? []
+    }));
+    const addresses = entries.map(({ row }) => row.contractAddress);
 
     await db.repositories().transaction(async (tx) => {
         const existingContracts = await tx.query.contractsTable.findMany({
@@ -29,7 +32,7 @@ export async function syncSystemContracts(
         });
         const existingByAddress = new Map(existingContracts.map((c) => [c.contractAddress, c]));
 
-        for (const row of rows) {
+        for (const { row, publicFunctions } of entries) {
             const existing = existingByAddress.get(row.contractAddress);
             const current = existing ? withoutTimestamps(existing) : null;
             const diff = diffSystemContract(current, row);
@@ -40,6 +43,17 @@ export async function syncSystemContracts(
 
             if (diff === 'create') {
                 await tx.insert(contractsTable).values(row);
+                for (const text of publicFunctions) {
+                    const { action, signature } = selectedChain().contracts.parseSignature(text);
+                    await tx.insert(contractFunctionPermissionsTable).values({
+                        contractAddress: row.contractAddress,
+                        methodSelector: action,
+                        functionSignature: signature,
+                        accessType: 'write',
+                        ruleType: 'public'
+                    });
+                    log.info(`Opened ${signature} on system contract ${row.contractAddress}`);
+                }
                 continue;
             }
 
@@ -61,11 +75,11 @@ export async function syncSystemContracts(
         }
     });
 
-    log.info(`System contracts sync complete (${rows.length} registry entries)`);
+    log.info(`System contracts sync complete (${entries.length} registry entries)`);
 }
 
 function toRow(contract: SystemContract): SystemContractRow {
-    const { address, ...rest } = contract;
+    const { address, publicFunctions, ...rest } = contract;
     return {
         ...rest,
         // Canonical, as rows read back, so a module's own spelling still matches them.

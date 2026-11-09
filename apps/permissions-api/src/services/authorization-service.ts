@@ -35,7 +35,6 @@ import { belongsToDeletedOrganization } from '#utils/organization-membership';
 import { fetchArgMap, fetchRoleSet } from '#utils/permission-reads';
 import { isReservedContractAddress } from '#utils/reserved-contract-address';
 import { findRuleFunction } from '#utils/rule-function';
-import type { MethodSelector } from '#utils/schemas/hex-schema';
 import { userHasWallet } from '#utils/user-wallets';
 import { isWatchdog } from '#utils/watchdog';
 import { canInheritSystemContractUmbrella } from './system-contracts/umbrella-policy';
@@ -177,12 +176,28 @@ export type MethodAuthorizationRequest = AuthorizationRequestContext & {
     accessTypeCheck: AccessTypeCheck;
 };
 
+export type ActionAuthorizationRequest = AuthorizationRequestContext & {
+    actor: ChainAddress;
+    user: User;
+    target: ChainAddress;
+    action: ChainAction;
+    payload: unknown;
+    accessTypeCheck: AccessTypeCheck;
+};
+
 /**
  * The decision surface the RPC path calls. Typed as an interface so a host can
  * serve `rpcRoutes` against its own engine instead of {@link AuthorizationService}.
  */
 export interface MethodAuthorizer {
     checkMethodAuthorizationForUser(request: MethodAuthorizationRequest): Promise<AuthorizationResult>;
+
+    checkActionForUser(request: ActionAuthorizationRequest): Promise<AuthorizationResult>;
+
+    checkActionForTenant(
+        tenantId: string,
+        request: Omit<ActionAuthorizationRequest, 'user'>
+    ): Promise<AuthorizationResult>;
 
     checkForTenant(
         tenantId: string,
@@ -236,6 +251,16 @@ type ArgumentCheckOutcome = 'allowed' | 'denied' | 'decode_failed';
 
 // Every restricted argument must be the acting address, not any wallet of the user.
 // An undecodable payload is `decode_failed`, denied under its own rule id.
+function refusedSigner(subject: User): AuthorizationResult | undefined {
+    if (belongsToDeletedOrganization(subject)) {
+        return { authorized: false, ruleId: 'user.organization_deleted' };
+    }
+    if (subject.suspendedAt !== null) {
+        return { authorized: false, ruleId: 'user.suspended' };
+    }
+    return undefined;
+}
+
 function checkArgumentRestrictions(
     restrictions: { argumentIndex: number }[],
     actingAddress: ChainAddress,
@@ -292,13 +317,7 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
     }
 
     checkSigner(subject: UserWithRoles): Promise<AuthorizationResult | undefined> {
-        if (belongsToDeletedOrganization(subject)) {
-            return Promise.resolve({ authorized: false, ruleId: 'user.organization_deleted' });
-        }
-        if (subject.suspendedAt !== null) {
-            return Promise.resolve({ authorized: false, ruleId: 'user.suspended' });
-        }
-        return Promise.resolve(undefined);
+        return Promise.resolve(refusedSigner(subject));
     }
 
     checkTransfer(subject: UserWithRoles, to: Address): Promise<AuthorizationResult> {
@@ -340,25 +359,42 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
         accessType: MethodAccessType,
         context: AuthorizationRequestContext = {}
     ): Promise<AuthorizationResult> {
-        const belongs = await this.repos.tenants.isAddressAssociatedToTenant(tenantId, fromAddress);
+        return this.forTenantWallet(tenantId, fromAddress, (user) =>
+            this.checkMethodAuthorizationForUser({
+                ...context,
+                fromAddress,
+                user,
+                contractAddress,
+                calldata,
+                accessTypeCheck: accessType
+            })
+        );
+    }
+
+    checkActionForTenant(
+        tenantId: string,
+        request: Omit<ActionAuthorizationRequest, 'user'>
+    ): Promise<AuthorizationResult> {
+        return this.forTenantWallet(tenantId, request.actor, (user) => this.checkActionForUser({ ...request, user }));
+    }
+
+    private async forTenantWallet(
+        tenantId: string,
+        address: ChainAddress,
+        decide: (user: User) => Promise<AuthorizationResult>
+    ): Promise<AuthorizationResult> {
+        const belongs = await this.repos.tenants.isAddressAssociatedToTenant(tenantId, address);
         if (!belongs) {
             return { authorized: false, ruleId: 'tenant.not_associated' };
         }
 
-        const user = await this.repos.users.findByAddress(fromAddress);
+        const user = await this.repos.users.findByAddress(address);
 
         if (!user) {
             return { authorized: false, ruleId: 'user.not_found' };
         }
 
-        return this.checkMethodAuthorizationForUser({
-            ...context,
-            fromAddress,
-            user,
-            contractAddress,
-            calldata,
-            accessTypeCheck: accessType
-        });
+        return decide(user);
     }
 
     async checkMethodAuthorizationForUser({
@@ -385,9 +421,51 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
             return { authorized: false, ruleId: 'wallet.not_owned_by_user' };
         }
 
+        return this.decideCall({
+            actor: fromAddress,
+            user,
+            target: contractAddress,
+            action: selector,
+            payload: calldata,
+            accessTypeCheck
+        });
+    }
+
+    async checkActionForUser({
+        actor,
+        user,
+        target,
+        action,
+        payload,
+        accessTypeCheck
+    }: ActionAuthorizationRequest): Promise<AuthorizationResult> {
+        // Permission rows never apply to the watchdog, and its grant reads EVM calldata.
+        if (isWatchdog(user)) {
+            return WATCHDOG_NOT_GRANTED;
+        }
+        // A chain with no admit step has only this check, so it refuses the signer as admit does.
+        const refused = refusedSigner(user);
+        if (refused !== undefined) {
+            return refused;
+        }
+        if (!userHasWallet(user, actor)) {
+            return { authorized: false, ruleId: 'wallet.not_owned_by_user' };
+        }
+
+        return this.decideCall({ actor, user, target, action, payload, accessTypeCheck });
+    }
+
+    private async decideCall({
+        actor,
+        user,
+        target,
+        action,
+        payload,
+        accessTypeCheck
+    }: Omit<ActionAuthorizationRequest, 'actor'> & { actor: ChainAddress | undefined }): Promise<AuthorizationResult> {
         // Step 2: Get the contract to check if it has a template and which organization owns it
         const contract = await this.repos.db.query.contractsTable.findFirst({
-            where: (f, { eq }) => eq(f.contractAddress, contractAddress),
+            where: (f, { eq }) => eq(f.contractAddress, target),
             columns: { contractAddress: true, templateId: true, organizationId: true }
         });
 
@@ -397,8 +475,8 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
             .from(contractFunctionPermissionsTable)
             .where(
                 and(
-                    eq(contractFunctionPermissionsTable.contractAddress, contractAddress),
-                    eq(contractFunctionPermissionsTable.methodSelector, selector)
+                    eq(contractFunctionPermissionsTable.contractAddress, target),
+                    eq(contractFunctionPermissionsTable.methodSelector, action)
                 )
             );
 
@@ -410,7 +488,7 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
                 .where(
                     and(
                         eq(contractTemplatePermissionsTable.templateId, contract.templateId),
-                        eq(contractTemplatePermissionsTable.methodSelector, selector)
+                        eq(contractTemplatePermissionsTable.methodSelector, action)
                     )
                 );
         }
@@ -426,13 +504,13 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
             permission: permission ?? undefined,
             isContractPermission: !!contractPermission,
             contract,
-            selector,
+            selector: action,
             accessTypeCheck,
             roleOk: (perm, isContractPermission) => this.checkRoleAuthorization(user, perm.id, isContractPermission),
             argsOk: async (perm, isContractPermission) => {
-                if (!fromAddress) return 'denied';
-                const fn = await this.functionFor(contractAddress, selector, isContractPermission);
-                return this.restrictArgument(perm.id, fromAddress, isContractPermission, calldata, fn);
+                if (!actor) return 'denied';
+                const fn = await this.functionFor(target, action, isContractPermission);
+                return this.restrictArgument(perm.id, actor, isContractPermission, payload, fn);
             }
         });
     }
@@ -451,7 +529,7 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
         permission: DecidablePermission | undefined;
         isContractPermission: boolean;
         contract: RegisteredContract | undefined;
-        selector: MethodSelector;
+        selector: ChainAction;
         accessTypeCheck: AccessTypeCheck;
         umbrellaCovered?: boolean;
         roleOk: (permission: DecidablePermission, isContractPermission: boolean) => Promise<boolean>;
@@ -950,7 +1028,7 @@ export class AuthorizationService implements MethodAuthorizer, SequencerAuthoriz
     }
 
     private async functionFor(
-        contractAddress: Address,
+        contractAddress: ChainAddress,
         action: ChainAction,
         isContractPermission: boolean
     ): Promise<InterfaceFunction> {

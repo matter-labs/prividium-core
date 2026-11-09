@@ -26,8 +26,10 @@ export {
     type RpcCaller,
     type RpcLog,
     type RpcMethodAccess,
+    type RpcMethodEntry,
     type RpcMethodTable,
-    type TableChain
+    type TableChain,
+    type TransactionAction
 } from './chain/rpc-table';
 export {
     areChainAddressesEqual,

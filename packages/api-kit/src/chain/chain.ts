@@ -69,7 +69,7 @@ export type ChainCapabilities = {
     readonly disclosureMethods: boolean;
 };
 
-/** A contract every network of the chain holds at a fixed address; boot registers it with public access rules. */
+// A contract the chain declares at an address its network fixes; boot registers it.
 export type SystemContract = {
     readonly address: ChainAddress;
     readonly name: string;
@@ -77,6 +77,8 @@ export type SystemContract = {
     readonly abi: string;
     readonly discloseBytecode: boolean;
     readonly discloseErc20TotalSupply: boolean;
+    // Function signatures boot opens with a public rule when it first registers the contract; admins own the rules after.
+    readonly publicFunctions?: readonly string[];
 };
 
 export interface ChainDefinition {
