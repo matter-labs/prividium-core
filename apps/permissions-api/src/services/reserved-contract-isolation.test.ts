@@ -6,6 +6,7 @@ import { pad, parseAbi } from 'viem';
 import { describe, expect } from 'vitest';
 import type { AuthorizedRpcContext } from '#chains/evm/rpc/contexts';
 import { EventPermissionVerifier, type EventReader } from '#chains/evm/rpc/event-permission-verifier';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
 import { eth_getLogs } from '#chains/evm/rpc/methods/handlers/eth_getLogs';
 import { eth_getTransactionByHash } from '#chains/evm/rpc/methods/handlers/eth_getTransactionByHash';
 import { eth_getTransactionReceipt } from '#chains/evm/rpc/methods/handlers/eth_getTransactionReceipt';
@@ -109,7 +110,15 @@ function contextFor(repos: Repositories, user: UserWithRoles, multiOrgEnabled: b
         logs,
         logsBloom: '0x00'
     });
-    return { authorizer, targetRpc, logger, bundlerRpc: null, deployment: null, policyEnabled: false };
+    return {
+        callParams: EVM_CALL_PARAMS,
+        authorizer,
+        targetRpc,
+        logger,
+        bundlerRpc: null,
+        deployment: null,
+        policyEnabled: false
+    };
 }
 
 describe('legacy reserved organization claims', () => {

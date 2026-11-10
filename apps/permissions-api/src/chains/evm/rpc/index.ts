@@ -65,6 +65,7 @@ export function evmRpc(variant: TargetChainType, settings: EvmRpcSettings): Chai
                 );
                 const context: AuthorizedRpcContext = {
                     maxBatchSize: services.maxBatchSize,
+                    callParams: EVM_CALL_PARAMS,
                     targetRpc,
                     bundlerRpc:
                         settings.bundlerRpcUrl === undefined ? null : new TargetRpc(settings.bundlerRpcUrl, variant),
@@ -111,6 +112,7 @@ export function evmRpc(variant: TargetChainType, settings: EvmRpcSettings): Chai
             service(request) {
                 return new RpcCallHandler<ServiceContext>(serviceHandlers, {
                     maxBatchSize: services.maxBatchSize,
+                    callParams: EVM_CALL_PARAMS,
                     targetRpc: new TargetRpc(services.nodeUrl, variant),
                     logger: request.log.child({ role: 'service-rpc', actor: actorLogContext(request) }),
                     serviceAuthorizer: new ServiceAuthorizer(request.auth),
@@ -122,6 +124,7 @@ export function evmRpc(variant: TargetChainType, settings: EvmRpcSettings): Chai
             wallet(request, user) {
                 return new RpcCallHandler<WalletContext>(walletHandlers, {
                     maxBatchSize: services.maxBatchSize,
+                    callParams: EVM_CALL_PARAMS,
                     targetRpc: new TargetRpc(services.nodeUrl, variant),
                     logger: request.log.child({
                         role: 'wallet-rpc',

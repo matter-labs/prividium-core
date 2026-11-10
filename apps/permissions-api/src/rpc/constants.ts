@@ -10,6 +10,11 @@
 export const INTERNAL_RPC_ERROR = -32603;
 
 /**
+ * Parse error (-32700). Standard JSON-RPC 2.0 code for a body that is not valid JSON.
+ */
+export const PARSE_ERROR_CODE = -32700;
+
+/**
  * Invalid Request (-32600). Standard JSON-RPC 2.0 code for malformed requests.
  */
 export const INVALID_REQUEST_ERROR_CODE = -32600;

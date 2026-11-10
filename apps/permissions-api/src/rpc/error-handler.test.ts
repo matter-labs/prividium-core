@@ -7,7 +7,7 @@ import type { FastifyServer } from '#build-app';
 import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
 import { rpcTransport } from '#routes/rpc-transport';
 import { RateLimitError, UnauthorizedError } from '#utils/error-types';
-import { INTERNAL_RPC_ERROR, INVALID_REQUEST_ERROR_CODE, UNAUTHORIZED_ERROR_CODE } from './constants';
+import { INTERNAL_RPC_ERROR, INVALID_REQUEST_ERROR_CODE, PARSE_ERROR_CODE, UNAUTHORIZED_ERROR_CODE } from './constants';
 import { rpcRequestSchemaOf } from './json-rpc';
 
 const captureException = vi.fn(() => 'test-event');
@@ -45,12 +45,12 @@ describe('RPC client errors', () => {
     afterEach(() => vi.restoreAllMocks());
 
     it.each([
-        ['empty JSON', '', 'application/json'],
-        ['invalid JSON', '{', 'application/json'],
-        ['oversized body', 'x'.repeat(1024 * 1024 + 1), 'application/json'],
-        ['unsupported media type', '<request/>', 'application/xml'],
-        ['wallet batch', JSON.stringify([request]), 'application/json']
-    ])('rejects %s without reporting a server error', async (_name, payload, contentType) => {
+        ['empty JSON', '', 'application/json', PARSE_ERROR_CODE],
+        ['invalid JSON', '{', 'application/json', PARSE_ERROR_CODE],
+        ['oversized body', 'x'.repeat(1024 * 1024 + 1), 'application/json', INVALID_REQUEST_ERROR_CODE],
+        ['unsupported media type', '<request/>', 'application/xml', INVALID_REQUEST_ERROR_CODE],
+        ['wallet batch', JSON.stringify([request]), 'application/json', INVALID_REQUEST_ERROR_CODE]
+    ])('rejects %s without reporting a server error', async (_name, payload, contentType, code) => {
         const { app, logs, authenticate, execute } = buildApp();
         try {
             const response = await app.inject({
@@ -61,7 +61,7 @@ describe('RPC client errors', () => {
             });
 
             expect(response.statusCode).toBe(200);
-            expect(response.json().error.code).toBe(INVALID_REQUEST_ERROR_CODE);
+            expect(response.json()).toMatchObject({ id: null, error: { code } });
             expect(authenticate).not.toHaveBeenCalled();
             expect(execute).not.toHaveBeenCalled();
             expect(logs.filter((log) => log.level >= 50)).toEqual([]);

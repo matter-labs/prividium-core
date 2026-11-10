@@ -1,5 +1,6 @@
 import pino from 'pino';
 import { describe, expect, it, vi } from 'vitest';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
 import { BAD_RPC_PARAMS_ERROR_CODE, INTERNAL_RPC_ERROR } from '#rpc/constants';
 import { RpcCallHandler } from '#rpc/rpc-service';
 import { TestExternalRpc } from '#test/rpc/test-external-rpc';
@@ -14,6 +15,7 @@ import { TargetRpcCallError } from './target-rpc';
 
 function makeContext(): AuthorizedRpcContext {
     return {
+        callParams: EVM_CALL_PARAMS,
         targetRpc: {} as never,
         bundlerRpc: null,
         logger: pino({ level: 'silent' }),

@@ -18,12 +18,19 @@ import {
 } from './constants';
 import { ForbiddenRpcError, InvalidRpcRequest, WrongArguments } from './errors';
 import { forbiddenMethod } from './generic-handlers/forbidden-method';
-import { MAX_RPC_BATCH_SIZE, MAX_RPC_METHOD_NAME_LENGTH, MAX_RPC_REQUEST_ID_LENGTH } from './json-rpc';
+import {
+    invalidRequest,
+    MAX_RPC_BATCH_SIZE,
+    MAX_RPC_METHOD_NAME_LENGTH,
+    MAX_RPC_REQUEST_ID_LENGTH,
+    rpcParamsSchema
+} from './json-rpc';
 import { type AnyParams, anyParams } from './params-schemas';
 import { type MethodHandler, RpcCallHandler, type RpcContext } from './rpc-service';
 
 function makeContext(): AuthorizedRpcContext {
     return {
+        callParams: rpcParamsSchema,
         targetRpc: {} as never,
         bundlerRpc: null,
         logger: pino({ level: 'silent' }),
@@ -261,7 +268,11 @@ describe('RpcCallHandler unexpected errors', () => {
     };
 
     function handlerWith(targetRpc: RpcContext['targetRpc']) {
-        return new RpcCallHandler([failing], { targetRpc, logger: pino({ level: 'silent' }) });
+        return new RpcCallHandler([failing], {
+            callParams: rpcParamsSchema,
+            targetRpc,
+            logger: pino({ level: 'silent' })
+        });
     }
 
     it("answers with the node client's public error when it has one", async () => {
@@ -401,10 +412,8 @@ describe('RpcCallHandler metric label cardinality', () => {
         const oversizedName = 'x'.repeat(MAX_RPC_METHOD_NAME_LENGTH + 1);
         const oversizedId = 'x'.repeat(MAX_RPC_REQUEST_ID_LENGTH + 1);
 
-        await expect(rpc.handle(jsonRpcRequest(oversizedName, []))).rejects.toBeInstanceOf(InvalidRpcRequest);
-        await expect(rpc.handle(jsonRpcRequest('open_method', [], oversizedId))).rejects.toBeInstanceOf(
-            InvalidRpcRequest
-        );
+        expect(await rpc.handle(jsonRpcRequest(oversizedName, []))).toEqual(invalidRequest(1));
+        expect(await rpc.handle(jsonRpcRequest('open_method', [], oversizedId))).toEqual(invalidRequest(null));
         expect(handle).not.toHaveBeenCalled();
     });
 });

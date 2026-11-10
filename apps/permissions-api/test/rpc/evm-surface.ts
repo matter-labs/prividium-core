@@ -1,6 +1,6 @@
 import pino from 'pino';
 import type { AuthorizedRpcContext } from '#chains/evm/rpc/contexts';
-import { evmRpc } from '#chains/evm/rpc/index';
+import { EVM_CALL_PARAMS, evmRpc } from '#chains/evm/rpc/index';
 import { type EvmRpcSettings, evmRpcSettings } from '#chains/evm/rpc/settings';
 import type { ChainRpcSurface, RpcServices } from '#rpc/chain-rpc';
 import type { TargetChainType } from '#utils/target-chain';
@@ -29,5 +29,12 @@ export function evmSurface(
 export function evmContext(
     context: Pick<AuthorizedRpcContext, 'targetRpc' | 'authorizer'> & Partial<AuthorizedRpcContext>
 ): AuthorizedRpcContext {
-    return { bundlerRpc: null, deployment: null, policyEnabled: false, logger: pino({ level: 'silent' }), ...context };
+    return {
+        callParams: EVM_CALL_PARAMS,
+        bundlerRpc: null,
+        deployment: null,
+        policyEnabled: false,
+        logger: pino({ level: 'silent' }),
+        ...context
+    };
 }

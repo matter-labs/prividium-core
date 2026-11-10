@@ -7,9 +7,10 @@ import { InvalidRpcRequest } from '#rpc/errors';
 import {
     assertBatchWithinLimit,
     type JsonRpcResponse,
-    requestOrBatchOf,
+    requestIdOf,
     responseOrBatch,
-    rpcRequestSchema
+    rpcRequestSchema,
+    rpcRequestSchemaOf
 } from '#rpc/json-rpc';
 import type { PinoLogger } from '#utils/logger';
 
@@ -42,18 +43,25 @@ declare module 'fastify' {
 export function rpcTransport(app: FastifyServer, options: RpcTransportOptions): void {
     app.register(cors);
     app.setErrorHandler(rpcErrorHandler);
-    app.decorateRequest('rpcRequestId', '');
+    app.decorateRequest('rpcRequestId', null);
 
-    const requests = requestOrBatchOf(options.callParams);
+    const single = rpcRequestSchemaOf(options.callParams);
     app.addHook('preValidation', async (request) => {
-        request.setDecorator('rpcRequestId', null);
+        request.setDecorator('rpcRequestId', Array.isArray(request.body) ? null : requestIdOf(request.body));
         assertBatchWithinLimit(request.body, options.maxBatchSize);
-        const parsed = requests.safeParse(request.body);
-        if (!parsed.success) {
-            throw new InvalidRpcRequest('Bad rpc request');
+        if (options.schema?.body && !options.schema.body.safeParse(request.body).success) {
+            throw new InvalidRpcRequest();
         }
-
-        request.setDecorator('rpcRequestId', Array.isArray(parsed.data) ? 'unknown' : parsed.data.id);
+        if (Array.isArray(request.body)) {
+            if (request.body.length === 0) {
+                throw new InvalidRpcRequest();
+            }
+            return;
+        }
+        const parsed = single.safeParse(request.body);
+        if (!parsed.success) {
+            throw new InvalidRpcRequest();
+        }
     });
 
     app.post(

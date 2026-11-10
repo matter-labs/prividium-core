@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'vitest';
 import type { AuthorizedRpcContext } from '#chains/evm/rpc/contexts';
 import { fullAccessHandlers } from '#chains/evm/rpc/handler-sets';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
 import { TestExternalRpc } from '#test/rpc/test-external-rpc';
 import { TestRpcAuthorizer } from '#test/rpc/test-rpc-authorizer';
 
 function createFullAccessContext(opts: { bundlerRpc: TestExternalRpc | null }): AuthorizedRpcContext {
     return {
+        callParams: EVM_CALL_PARAMS,
         targetRpc: new TestExternalRpc(),
         bundlerRpc: opts.bundlerRpc,
         authorizer: (() => {

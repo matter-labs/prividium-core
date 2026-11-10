@@ -3,6 +3,7 @@ import { keccak256 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { describe, expect, test, vi } from 'vitest';
 import type { WalletContext } from '#chains/evm/rpc/contexts';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
 import { eth_sendRawTransaction } from '#chains/evm/rpc/methods/wallet-rules/eth_sendRawTransaction';
 import type { WalletAuthorizer } from '#chains/evm/rpc/permissions/wallet-authorizer';
 import { TestExternalRpc } from '#test/rpc/test-external-rpc';
@@ -19,6 +20,7 @@ function walletContext(targetRpc: TestExternalRpc) {
     } as unknown as WalletAuthorizer;
 
     const context: WalletContext = {
+        callParams: EVM_CALL_PARAMS,
         targetRpc,
         bundlerRpc: null,
         logger: pino({ level: 'silent' }),

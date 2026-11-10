@@ -1,16 +1,38 @@
 import type { RpcObserver } from '@repo/api-kit';
-import type { z } from 'zod/v4';
+import type { ZodType, z } from 'zod/v4';
 import type { PinoLogger } from '#utils/logger';
 import { jsonRpcOperationCounter, jsonRpcOperationDuration } from '#utils/metrics';
 import { INTERNAL_RPC_ERROR } from './constants';
 import { FilteredReadRpcError, ForbiddenRpcError, InvalidRpcRequest, RpcException, WrongArguments } from './errors';
 import { methodNotFound } from './generic-handlers/method-not-found';
-import { assertBatchWithinLimit, errorResponse, type JsonRpcResponse, rpcRequestSchema } from './json-rpc';
+import {
+    assertBatchWithinLimit,
+    errorResponse,
+    invalidRequestFor,
+    type JsonRpcParams,
+    type JsonRpcResponse,
+    rpcRequestSchemaOf
+} from './json-rpc';
 import type { NodeRpc } from './node-rpc';
 import { waitForAll } from './wait-for-all';
 
+type RpcRequestSchema = ReturnType<typeof rpcRequestSchemaOf<ZodType<JsonRpcParams>>>;
+
+// A handler is built per HTTP request; building its zod schema each time costs far more than parsing with it.
+const requestSchemas = new WeakMap<ZodType<JsonRpcParams>, RpcRequestSchema>();
+
+function requestSchemaFor(params: ZodType<JsonRpcParams>): RpcRequestSchema {
+    let schema = requestSchemas.get(params);
+    if (schema === undefined) {
+        schema = rpcRequestSchemaOf(params);
+        requestSchemas.set(params, schema);
+    }
+    return schema;
+}
+
 export type RpcContext = {
     maxBatchSize?: number;
+    callParams: ZodType<JsonRpcParams>;
     targetRpc: NodeRpc;
     logger: PinoLogger;
     /** A feature's per-request observer; absent when no feature asked to watch this request. */
@@ -27,6 +49,7 @@ export class RpcCallHandler<Ctx extends RpcContext> {
     private handlers: Map<string, MethodHandler<Ctx, z.ZodType>>;
     private defaultHandler: MethodHandler<Ctx, z.ZodType>;
     private context: Ctx;
+    private requestSchema: RpcRequestSchema;
 
     constructor(
         handlers: MethodHandler<Ctx, z.ZodType>[],
@@ -34,6 +57,7 @@ export class RpcCallHandler<Ctx extends RpcContext> {
         defaultHandler: MethodHandler<Ctx, z.ZodType> = methodNotFound('unknown')
     ) {
         this.context = context;
+        this.requestSchema = requestSchemaFor(context.callParams);
         this.handlers = new Map(handlers.map((handler) => [handler.name, handler]));
         this.defaultHandler = defaultHandler;
     }
@@ -58,10 +82,10 @@ export class RpcCallHandler<Ctx extends RpcContext> {
 
     private async handleSingleRequest(request: unknown): Promise<JsonRpcResponse> {
         const startedAt = Date.now();
-        const parsed = rpcRequestSchema.safeParse(request);
+        const parsed = this.requestSchema.safeParse(request);
         const method = this.meteredMethodName(parsed.data?.method);
         try {
-            const response = await this.respond(parsed);
+            const response = await this.respond(request, parsed);
             observeOperation(method, 'error' in response ? response.error.code : 0, startedAt);
             return response;
         } catch (e) {
@@ -70,7 +94,10 @@ export class RpcCallHandler<Ctx extends RpcContext> {
         }
     }
 
-    private async respond(parsed: z.ZodSafeParseResult<z.infer<typeof rpcRequestSchema>>): Promise<JsonRpcResponse> {
+    private async respond(
+        request: unknown,
+        parsed: z.ZodSafeParseResult<z.infer<RpcRequestSchema>>
+    ): Promise<JsonRpcResponse> {
         this.context.logger.info({
             message: `rpc call started`,
             rpcReqId: parsed.data?.id,
@@ -79,7 +106,7 @@ export class RpcCallHandler<Ctx extends RpcContext> {
 
         if (parsed.error) {
             this.context.logger.debug(parsed.error, 'invalid request');
-            throw new InvalidRpcRequest();
+            return invalidRequestFor(request);
         }
 
         const { method, params, id } = parsed.data;

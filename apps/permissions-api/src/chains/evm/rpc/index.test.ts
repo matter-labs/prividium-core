@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import type { TargetRpc } from '#chains/evm/rpc/target-rpc';
 import { AuthData } from '#middleware/auth-data';
 import type { RpcTransportRequest } from '#routes/rpc-transport';
-import { BAD_RPC_PARAMS_ERROR_CODE, FORBIDDEN_ERROR_CODE, METHOD_NOT_FOUND_ERROR_CODE } from '#rpc/constants';
+import { INVALID_REQUEST_ERROR_CODE, METHOD_NOT_FOUND_ERROR_CODE } from '#rpc/constants';
 import { NodeRpcClient } from '#rpc/node-rpc';
 import { evmSurface } from '#test/rpc/evm-surface';
 import { type FakeNode, fakeNode } from '#test/rpc/fake-node';
@@ -100,26 +100,44 @@ describe('evmRpc', () => {
         });
     });
 
-    it('answers named or null params without reaching the node: invalid, or forbidden for a refused method', async () => {
+    it('refuses named or null params as an invalid request without reaching the node, refused method included', async () => {
         const handlers = await surfaceWith(false).proxy(request);
 
-        expect(await handlers.handle(call('eth_chainId', {}))).toMatchObject({
-            error: { code: BAD_RPC_PARAMS_ERROR_CODE }
-        });
-        expect(await handlers.handle(call('eth_chainId', null))).toMatchObject({
-            error: { code: BAD_RPC_PARAMS_ERROR_CODE }
-        });
-        expect(await handlers.handle(call('debug_traceCall', { to: '0x1' }))).toMatchObject({
-            error: { code: FORBIDDEN_ERROR_CODE }
-        });
+        for (const odd of [
+            call('eth_chainId', {}),
+            call('eth_chainId', null),
+            call('debug_traceCall', { to: '0x1' })
+        ]) {
+            expect(await handlers.handle(odd)).toMatchObject({ id: 1, error: { code: INVALID_REQUEST_ERROR_CODE } });
+        }
         expect(node.calls).toEqual([]);
     });
 
-    it('answers named params to an unlisted method as invalid for a caller with full sequencer access', async () => {
+    it('refuses named or null params in a service or wallet batch as an invalid request, item by item', async () => {
+        const surface = surfaceWith(false);
+        const batch = [
+            { ...call('eth_chainId', { a: 1 }), id: 1 },
+            { ...call('eth_chainId', null), id: 2 }
+        ];
+        const invalid = [1, 2].map((id) => ({
+            jsonrpc: '2.0',
+            id,
+            error: { code: INVALID_REQUEST_ERROR_CODE, message: 'Invalid Request' }
+        }));
+
+        expect(await surface.service?.(request).handle(batch)).toEqual(invalid);
+        expect(await surface.wallet?.(request, { id: 'user-1', organizationId: null } as never).handle(batch)).toEqual(
+            invalid
+        );
+        expect(node.calls).toEqual([]);
+    });
+
+    it('refuses named params to an unlisted method as an invalid request for a caller with full sequencer access', async () => {
         const handlers = await surfaceWith(true).proxy(request);
 
         expect(await handlers.handle(call('zks_unknownMethod', { a: 1 }))).toMatchObject({
-            error: { code: BAD_RPC_PARAMS_ERROR_CODE }
+            id: 1,
+            error: { code: INVALID_REQUEST_ERROR_CODE }
         });
         expect(node.calls).toEqual([]);
     });

@@ -102,9 +102,13 @@ export function rpcRequestSchemaOf<Params extends ZodType>(params: Params) {
 
 export const rpcRequestSchema = rpcRequestSchemaOf(rpcParamsSchema);
 
-export function requestOrBatchOf(params: ZodType) {
-    const single = rpcRequestSchemaOf(params);
-    return z.union([single, single.array()]);
+export function requestIdOf(item: unknown): JsonRpcResponse['id'] {
+    const id = typeof item === 'object' && item !== null && 'id' in item ? rpcRequestIdSchema.safeParse(item.id) : null;
+    return id?.success ? id.data : null;
+}
+
+export function invalidRequestFor(item: unknown): JsonRpcResponse {
+    return invalidRequest(requestIdOf(item));
 }
 
 // Lets only JSON-RPC response fields reach the client. Keep members `unknown`: a stricter shape

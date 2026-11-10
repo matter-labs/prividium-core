@@ -4,7 +4,7 @@ import pino from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyServer } from '#build-app';
 import { type Authorizer, type AuthorizerFactory, RpcAuthorizer } from '#chains/evm/rpc/permissions/index';
-import { INTERNAL_RPC_ERROR, METHOD_NOT_FOUND_ERROR_CODE } from '#rpc/constants';
+import { INTERNAL_RPC_ERROR, INVALID_REQUEST_ERROR_CODE, METHOD_NOT_FOUND_ERROR_CODE } from '#rpc/constants';
 import { tableRpc } from '#rpc/table-rpc';
 import { evmSurface, testRpcServices } from '#test/rpc/evm-surface';
 import { rpcRoutes } from './rpc-routes';
@@ -78,6 +78,40 @@ describe('rpcRoutes preset', () => {
         expect(app.hasRoute({ method: 'POST', url: '/rpc' })).toBe(true);
         expect(app.hasRoute({ method: 'POST', url: '/rpc/service' })).toBe(true);
         expect(app.hasRoute({ method: 'POST', url: '/rpc/wallet/:token' })).toBe(false);
+    });
+
+    it('answers a notification or a batch on the wallet surface with one invalid request error', async () => {
+        const app = buildPreset(true);
+        const call = { jsonrpc: '2.0', method: 'eth_chainId', params: [] };
+
+        const responses = await Promise.all(
+            [call, [{ ...call, id: 1 }]].map((payload) =>
+                app.inject({ method: 'POST', url: '/rpc/wallet/token', payload })
+            )
+        );
+
+        for (const response of responses) {
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: INVALID_REQUEST_ERROR_CODE, message: 'Invalid Request' }
+            });
+        }
+    });
+
+    it('answers each malformed item of a batch on the service surface with its own invalid request error', async () => {
+        const app = buildPreset(true);
+
+        const response = await app.inject({ method: 'POST', url: '/rpc/service', payload: [null, 7] });
+
+        const invalidRequest = {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: INVALID_REQUEST_ERROR_CODE, message: 'Invalid Request' }
+        };
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual([invalidRequest, invalidRequest]);
     });
 });
 

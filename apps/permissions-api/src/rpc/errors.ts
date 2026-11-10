@@ -76,7 +76,7 @@ export class WrongArguments extends RpcException {
  */
 export class InvalidRpcRequest extends RpcException {
     constructor(msg?: string, reason?: string) {
-        super(msg ?? 'Invalid request', INVALID_REQUEST_ERROR_CODE, reason);
+        super(msg ?? 'Invalid Request', INVALID_REQUEST_ERROR_CODE, reason);
     }
 }
 

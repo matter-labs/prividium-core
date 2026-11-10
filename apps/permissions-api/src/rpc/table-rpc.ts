@@ -113,6 +113,7 @@ export function tableRpc(table: RpcMethodTable): ChainRpc {
                     (await authorizer.hasFullSequencerAccess()) ? fullAccessHandlers : handlers,
                     {
                         maxBatchSize: services.maxBatchSize,
+                        callParams: rpcParamsSchema,
                         targetRpc: new NodeRpcClient(services.nodeUrl),
                         authorizer,
                         logger: request.log.child({ role: 'rpc', actor: actorLogContext(request) })

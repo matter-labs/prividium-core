@@ -2,6 +2,7 @@ import { it as baseIt } from '@vitest/runner';
 import pino from 'pino';
 import type { AuthorizedRpcContext } from '#chains/evm/rpc/contexts';
 import type { DeployOutcome } from '#chains/evm/rpc/contract-deployment-context';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
 import type { BundlerContext } from '#chains/evm/rpc/methods/handlers/bundler/utils/is-bundler-context';
 import type { CreateContractDeployment } from '#repositories/contract-deployments-repository';
 import { TestExternalRpc } from './test-external-rpc';
@@ -49,6 +50,7 @@ export const bundlerUnitTest = baseIt.extend<BundlerFixture>({
     authorizer: new TestRpcAuthorizer(),
     reqContext: async ({ rpc, authorizer }, use) => {
         const context: BundlerContext = {
+            callParams: EVM_CALL_PARAMS,
             targetRpc: rpc,
             authorizer,
             dispatcherConfig: createDispatcherConfig(),

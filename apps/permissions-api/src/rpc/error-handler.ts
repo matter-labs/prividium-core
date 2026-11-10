@@ -8,6 +8,7 @@ import {
     FORBIDDEN_ERROR_CODE,
     INTERNAL_RPC_ERROR,
     INVALID_REQUEST_ERROR_CODE,
+    PARSE_ERROR_CODE,
     UNAUTHORIZED_ERROR_CODE
 } from './constants';
 import { ForbiddenRpcError, RpcException } from './errors';
@@ -16,16 +17,13 @@ import { errorResponse, type JsonRpcResponse } from './json-rpc';
 export async function rpcErrorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
     const requestId = request.getDecorator('rpcRequestId') ?? null;
 
-    if ('code' in error && error.code === 'FST_ERR_CTP_INVALID_JSON_BODY') {
-        return reply.status(200).send(
-            errorResponse({
-                id: requestId as JsonRpcResponse['id'],
-                error: {
-                    code: INVALID_REQUEST_ERROR_CODE,
-                    message: 'invalid json body'
-                }
-            })
-        );
+    if (
+        'code' in error &&
+        (error.code === 'FST_ERR_CTP_INVALID_JSON_BODY' || error.code === 'FST_ERR_CTP_EMPTY_JSON_BODY')
+    ) {
+        return reply
+            .status(200)
+            .send(errorResponse({ id: null, error: { code: PARSE_ERROR_CODE, message: 'Parse error' } }));
     }
 
     if (error instanceof RpcException) {
@@ -108,7 +106,7 @@ export async function rpcErrorHandler(error: FastifyError, request: FastifyReque
                 id: requestId as JsonRpcResponse['id'],
                 error: {
                     code: INVALID_REQUEST_ERROR_CODE,
-                    message: 'Invalid request'
+                    message: 'Invalid Request'
                 }
             })
         );

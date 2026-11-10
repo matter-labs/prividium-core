@@ -3,6 +3,7 @@ import { keccak256 } from 'viem';
 import { describe, expect, test } from 'vitest';
 import type { BaseContext } from '#chains/evm/rpc/contexts';
 import type { DeploymentContext, DeployOutcome } from '#chains/evm/rpc/contract-deployment-context';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
 import { handleContractDeployment } from '#chains/evm/rpc/methods/generic-handlers/deploy-utils';
 import type { TxData } from '#chains/evm/rpc/types';
 import type { CreateContractDeployment } from '#repositories/contract-deployments-repository';
@@ -38,6 +39,7 @@ function deployContext(chainType: 'zksync-os' | 'besu') {
     targetRpc.chainType = chainType;
     const deployment = new RecordingDeploymentContext();
     const context: BaseContext = {
+        callParams: EVM_CALL_PARAMS,
         targetRpc,
         bundlerRpc: null,
         logger: pino({ level: 'silent' }),

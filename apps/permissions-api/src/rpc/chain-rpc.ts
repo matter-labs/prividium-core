@@ -26,7 +26,7 @@ export type RpcServices = {
 export interface ChainRpcSurface {
     // Every name a route lists: the only values an RPC metric label may take; any other counts as `unknown`.
     readonly methodNames: ReadonlySet<string>;
-    // What a call's params may be; a request with a call of any other shape is refused whole.
+    // What a call's params may be, alone or in a batch; any other shape is refused before a handler runs.
     readonly params: ZodType;
     proxy(request: RpcTransportRequest): Promise<RpcRequestHandler>;
     // `/rpc/service` and `/rpc/wallet/:token` are not mounted for a chain that leaves them out.

@@ -10,6 +10,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { describe, expect, test } from 'vitest';
 import type { AuthorizedRpcContext } from '#chains/evm/rpc/contexts';
 import { fullAccessHandlers } from '#chains/evm/rpc/handler-sets';
+import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
 import { eth_sendRawTransaction } from '#chains/evm/rpc/methods/handlers/eth_sendRawTransaction';
 import { ForbiddenRpcError } from '#rpc/errors';
 import { rpcUnitTest } from '#test/rpc/rpc-unit-test-utils';
@@ -21,6 +22,7 @@ const SIGNER_ADDRESS = privateKeyToAccount(SIGNER_KEY).address;
 
 function fullSequencerContext(): AuthorizedRpcContext {
     return {
+        callParams: EVM_CALL_PARAMS,
         targetRpc: new TestExternalRpc(),
         bundlerRpc: null,
         authorizer: (() => {

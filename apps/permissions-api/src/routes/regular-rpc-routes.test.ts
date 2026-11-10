@@ -4,7 +4,12 @@ import pino from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyServer } from '#build-app';
 import { EVM_CALL_PARAMS } from '#chains/evm/rpc/index';
-import { FORBIDDEN_ERROR_CODE, INVALID_REQUEST_ERROR_CODE, UNAUTHORIZED_ERROR_CODE } from '#rpc/constants';
+import {
+    FORBIDDEN_ERROR_CODE,
+    INVALID_REQUEST_ERROR_CODE,
+    PARSE_ERROR_CODE,
+    UNAUTHORIZED_ERROR_CODE
+} from '#rpc/constants';
 import { ForbiddenRpcError } from '#rpc/errors';
 import { openToPublic } from '#rpc/generic-handlers/open-to-public';
 import { MAX_RPC_BATCH_SIZE } from '#rpc/json-rpc';
@@ -31,6 +36,7 @@ const METHOD_NAMES = new Set(['eth_chainId']);
 
 function chainIdHandlers(delegate: NodeRpc['delegate'], request: { log: RpcContext['logger'] }) {
     return new RpcCallHandler<RpcContext>([openToPublic('eth_chainId')], {
+        callParams: EVM_CALL_PARAMS,
         targetRpc: { delegate },
         logger: request.log
     });
@@ -121,23 +127,39 @@ describe('regularRpcRoutes', () => {
     it.each([
         ['null', null],
         ['named', { a: 1 }]
-    ])('refuses a whole request with a call of %s params on a chain that takes lists only', async (_, params) => {
-        const handlersFor = vi.fn();
+    ])('refuses a call of %s params on a chain that takes lists only, and only that call', async (_, params) => {
+        const delegate = vi.fn(async (id: number | string) => ({ jsonrpc: '2.0' as const, id, result: '0x1' }));
         const app = buildTestApp();
         app.register(regularRpcRoutes, {
             prefix: '/rpc',
             callParams: EVM_CALL_PARAMS,
             preHandler: async () => {},
-            handlersFor,
+            handlersFor: async (request) =>
+                new RpcCallHandler<RpcContext>([openToPublic('eth_chainId')], {
+                    callParams: EVM_CALL_PARAMS,
+                    targetRpc: { delegate },
+                    logger: request.log
+                }),
             methodNames: METHOD_NAMES
         });
         const odd = { jsonrpc: '2.0', id: 10, method: 'eth_chainId', params };
 
-        for (const payload of [odd, [{ jsonrpc: '2.0', id: 9, method: 'eth_chainId', params: [] }, odd]]) {
-            const response = await app.inject({ method: 'POST', url: '/rpc', payload });
-            expect(response.json()).toMatchObject({ id: null, error: { code: INVALID_REQUEST_ERROR_CODE } });
-        }
-        expect(handlersFor).not.toHaveBeenCalled();
+        const single = await app.inject({ method: 'POST', url: '/rpc', payload: odd });
+        expect(single.json()).toEqual({
+            jsonrpc: '2.0',
+            id: 10,
+            error: { code: INVALID_REQUEST_ERROR_CODE, message: 'Invalid Request' }
+        });
+        const batch = await app.inject({
+            method: 'POST',
+            url: '/rpc',
+            payload: [{ jsonrpc: '2.0', id: 9, method: 'eth_chainId', params: [] }, odd]
+        });
+        expect(batch.json()).toEqual([
+            { jsonrpc: '2.0', id: 9, result: '0x1' },
+            { jsonrpc: '2.0', id: 10, error: { code: INVALID_REQUEST_ERROR_CODE, message: 'Invalid Request' } }
+        ]);
+        expect(delegate).toHaveBeenCalledOnce();
     });
 });
 
@@ -249,13 +271,13 @@ describe('regularRpcRoutes response serialization', () => {
 describe('regularRpcRoutes batch validation', () => {
     const invalidRequest = { code: INVALID_REQUEST_ERROR_CODE };
 
-    function registerRoutes(): FastifyServer {
+    function registerRoutes(delegate: NodeRpc['delegate'] = vi.fn(), preHandler = async () => {}): FastifyServer {
         const app = buildTestApp();
         app.register(regularRpcRoutes, {
             prefix: '/rpc',
             callParams: EVM_CALL_PARAMS,
-            preHandler: async () => {},
-            handlersFor: async (request) => chainIdHandlers(vi.fn(), request),
+            preHandler,
+            handlersFor: async (request) => chainIdHandlers(delegate, request),
             methodNames: METHOD_NAMES
         });
         return app;
@@ -282,7 +304,123 @@ describe('regularRpcRoutes batch validation', () => {
         const response = await app.inject({ method: 'POST', url: '/rpc', payload: emptyBatch(MAX_RPC_BATCH_SIZE) });
 
         expect(response.statusCode).toBe(200);
-        expect(response.json()).toMatchObject({ error: { ...invalidRequest, message: 'Bad rpc request' } });
+        expect(response.json()).toHaveLength(MAX_RPC_BATCH_SIZE);
+        expect(response.json()[0]).toEqual({
+            jsonrpc: '2.0',
+            id: null,
+            error: { ...invalidRequest, message: 'Invalid Request' }
+        });
+    });
+
+    const chainIdCall = (id: unknown) => ({ jsonrpc: '2.0', id, method: 'eth_chainId', params: [] });
+    const chainIdNotification = { jsonrpc: '2.0', method: 'eth_chainId', params: [] };
+    const chainIdResult = async (id: number | string) => ({ jsonrpc: '2.0' as const, id, result: '0x1092' });
+
+    it('answers each item of a batch with its own response', async () => {
+        const app = registerRoutes(vi.fn(chainIdResult));
+
+        const response = await app.inject({
+            method: 'POST',
+            url: '/rpc',
+            payload: [
+                chainIdCall(1),
+                { jsonrpc: '2.0', id: 2, method: 'eth_chainId', params: 'x' },
+                7,
+                null,
+                chainIdCall('x'.repeat(200))
+            ]
+        });
+
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual([
+            { jsonrpc: '2.0', id: 1, result: '0x1092' },
+            { jsonrpc: '2.0', id: 2, error: { ...invalidRequest, message: 'Invalid Request' } },
+            { jsonrpc: '2.0', id: null, error: { ...invalidRequest, message: 'Invalid Request' } },
+            { jsonrpc: '2.0', id: null, error: { ...invalidRequest, message: 'Invalid Request' } },
+            { jsonrpc: '2.0', id: null, error: { ...invalidRequest, message: 'Invalid Request' } }
+        ]);
+    });
+
+    it('answers a malformed request with the same id alone as inside a batch', async () => {
+        const app = registerRoutes();
+        const malformed = { jsonrpc: '2.0', id: 2, method: 'eth_chainId', params: 'x' };
+        const answer = { jsonrpc: '2.0', id: 2, error: { ...invalidRequest, message: 'Invalid Request' } };
+
+        const [single, batch] = await Promise.all([
+            app.inject({ method: 'POST', url: '/rpc', payload: malformed }),
+            app.inject({ method: 'POST', url: '/rpc', payload: [malformed] })
+        ]);
+
+        expect(single.json()).toEqual(answer);
+        expect(batch.json()).toEqual([answer]);
+    });
+
+    it('answers an empty batch with one invalid request error', async () => {
+        const app = registerRoutes();
+
+        const response = await app.inject({ method: 'POST', url: '/rpc', payload: [] });
+
+        expect(response.json()).toEqual({
+            jsonrpc: '2.0',
+            id: null,
+            error: { ...invalidRequest, message: 'Invalid Request' }
+        });
+    });
+
+    it('answers invalid JSON and an empty body with a parse error', async () => {
+        const app = registerRoutes();
+        const headers = { 'content-type': 'application/json' };
+
+        const responses = await Promise.all(
+            ['{"jsonrpc": "2.0", "method": "eth_chainId", "params": [], "id": 1', ''].map((payload) =>
+                app.inject({ method: 'POST', url: '/rpc', headers, payload })
+            )
+        );
+
+        for (const response of responses) {
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: PARSE_ERROR_CODE, message: 'Parse error' }
+            });
+        }
+    });
+
+    it('rejects a request without an id instead of treating it as a notification', async () => {
+        const delegate = vi.fn(chainIdResult);
+        const app = registerRoutes(delegate);
+
+        const [single, batch] = await Promise.all([
+            app.inject({ method: 'POST', url: '/rpc', payload: chainIdNotification }),
+            app.inject({ method: 'POST', url: '/rpc', payload: [chainIdNotification, chainIdCall(3)] })
+        ]);
+
+        expect(single.statusCode).toBe(200);
+        expect(single.json()).toEqual({
+            jsonrpc: '2.0',
+            id: null,
+            error: { ...invalidRequest, message: 'Invalid Request' }
+        });
+        expect(batch.json()).toEqual([
+            { jsonrpc: '2.0', id: null, error: { ...invalidRequest, message: 'Invalid Request' } },
+            { jsonrpc: '2.0', id: 3, result: '0x1092' }
+        ]);
+        expect(delegate).toHaveBeenCalledOnce();
+    });
+
+    it('answers a batch that fails authentication with one error', async () => {
+        const app = registerRoutes(vi.fn(), async () => {
+            throw new UnauthorizedError();
+        });
+
+        const response = await app.inject({ method: 'POST', url: '/rpc', payload: [chainIdCall(4), chainIdCall(5)] });
+
+        expect(response.json()).toEqual({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: UNAUTHORIZED_ERROR_CODE, message: 'Unauthorized' }
+        });
     });
 
     it('answers a huge malformed batch in constant time', async () => {
