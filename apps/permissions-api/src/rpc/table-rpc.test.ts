@@ -234,6 +234,27 @@ describe('tableRpc checked methods', () => {
         expect(node.calls).toEqual([]);
     });
 
+    it('asks an anonymous caller to sign in before it reads the params', async () => {
+        let reads = 0;
+        const counted = tableRpc({
+            chain_entries: checkedMethod({
+                access: 'authenticated',
+                params: z.strictObject({ owner: z.string() }).refine(() => {
+                    reads += 1;
+                    return true;
+                })
+            })
+        });
+
+        const refused = await (await counted(testRpcServices({ nodeUrl: node.url })).proxy(anonymous)).handle(
+            call('chain_entries', { owner: wallet })
+        );
+
+        expect(refused).toMatchObject({ id: 1, error: { code: UNAUTHORIZED_ERROR_CODE } });
+        expect(reads).toBe(0);
+        expect(node.calls).toEqual([]);
+    });
+
     it('forwards a call its check allows and shows the caller what it makes of the result', async () => {
         const served = await (await checked(testRpcServices({ nodeUrl: node.url })).proxy(owner)).handle(
             call('chain_entries', { owner: wallet })

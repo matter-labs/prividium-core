@@ -53,15 +53,23 @@ function askNode(
 
 function forwardAsSent(
     name: string,
-    { access, params = sentParams, allows, actions, answer, result: visible }: CheckedRpcMethod
+    { access, params: schema = sentParams, allows, actions, answer, result: visible }: CheckedRpcMethod
 ): MethodHandler<TableRpcContext, ParamsSchema> {
-    const forward = access === 'public' ? openToPublic(name, params) : unrestricted(name, params);
+    const forward = access === 'public' ? openToPublic(name, schema) : unrestricted(name, schema);
     return {
         ...forward,
-        async handle(context, method, params, id) {
+        // The entry's schema runs after the access check, so a caller who may not call the method cannot make
+        // the API decode what it sent.
+        paramsSchema: sentParams,
+        async handle(context, method, sent, id) {
             if (access === 'authenticated') {
                 await context.authorizer.ensureUserExists();
             }
+            const parsed = schema.safeParse(sent);
+            if (!parsed.success) {
+                throw new WrongArguments();
+            }
+            const params = parsed.data;
             if (allows !== undefined && !(await allows(params, context.authorizer))) {
                 throw new ForbiddenRpcError();
             }
